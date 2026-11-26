@@ -136,7 +136,7 @@ test('加时投票拒绝投给非平票玩家', () => {
   room.castVote('u4', 3)
   passAll(room)
   room.castVote('u1', 4)
-  assert.match(ctx.lastText(), /加时投票只能投给平票的玩家/)
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /加时投票只能投给平票的玩家/)
   assert.equal(room.votes.size, 0)
 })
 
@@ -201,7 +201,7 @@ test('人数不足超时取消；房主可提前开始', () => {
   room.open({ openid: 'u1', nickname: '房主' }, 'm1')
   room.join('u2', '玩家2', 'm2')
   room.startByHost('u1', 'm-start')
-  assert.match(ctx.lastText(), /至少 4 人/)
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /至少 4 人/)
   ctx.advance(120_000)
   assert.equal(room.phase, 'ended')
   assert.match(ctx.lastText(), /取消/)
@@ -210,17 +210,12 @@ test('人数不足超时取消；房主可提前开始', () => {
 test('配置：只有房主能改，toggle 生效并回显当前配置', () => {
   const { ctx, room } = setupUnstarted()
   room.toggleConfig('u2', 'vote', 'ev1')
-  assert.match(ctx.lastText(), /只有房主/)
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /只有房主/)
 
   room.toggleConfig('u1', 'vote', 'ev2')
   assert.equal(room.settings.voteMode, 'hidden')
   assert.match(ctx.markdowns().at(-1)?.content ?? '', /房主已调整「票型」为 \*\*隐藏\*\*/)
-  assert.match(ctx.markdowns().at(-1)?.content ?? '', /隐藏票型 \/ 顺序发言 \/ 卧底自动/)
-
-  room.toggleConfig('u1', 'spy', 'ev3')
-  assert.equal(room.settings.spyCount, 2)
-  room.toggleConfig('u1', 'spy', 'ev4')
-  assert.equal(room.settings.spyCount, 3)
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /隐藏票型 \/ 顺序发言/)
 })
 
 function setupUnstarted(): { ctx: FakeCtx; room: GameRoom } {
@@ -248,7 +243,7 @@ test('加入阶段可以退出；房主退出后转让房主', () => {
 test('只有房主能强制结束，结束后公布所有身份', () => {
   const { ctx, room } = setup(5)
   room.forceEnd('u2', 'm-x')
-  assert.match(ctx.lastText(), /只有房主/)
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /只有房主/)
   assert.equal(room.phase, 'speaking')
 
   room.forceEnd('u1', 'm-y')
@@ -256,4 +251,21 @@ test('只有房主能强制结束，结束后公布所有身份', () => {
   const summary = ctx.markdowns().at(-1)
   assert.match(summary?.content ?? '', /房主强制结束/)
   assert.match(summary?.content ?? '', /词：/)
+})
+
+
+test('重复加入的提示会 @ 对方', () => {
+  const { ctx, room } = setupUnstarted()
+  room.join('u2', '玩家2', 'm3')
+  const msg = ctx.markdowns().at(-1)
+  assert.match(msg?.content ?? '', /^<qqbot-at-user id="u2" \/> 你已经在车上了/)
+})
+
+test('开局前强制结束不公布身份', () => {
+  const { ctx, room } = setupUnstarted()
+  room.forceEnd('u1', 'm-x')
+  assert.equal(room.phase, 'ended')
+  const content = ctx.messages.at(-1)?.type === 'text' ? ctx.messages.at(-1)?.content : ''
+  assert.match(String(content), /游戏还没开始/)
+  assert.equal(ctx.markdowns().some((m) => m.content.includes('词：')), false)
 })

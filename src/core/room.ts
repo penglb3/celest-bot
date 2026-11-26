@@ -11,8 +11,6 @@ export type Phase = 'joining' | 'speaking' | 'voting' | 'ended'
 export interface Settings {
   voteMode: VoteMode
   speakMode: SpeakMode
-  /** null = 按人数/票型自动 */
-  spyCount: number | null
 }
 
 export interface Player {
@@ -65,7 +63,7 @@ const AT = (openid: string): string => `<qqbot-at-user id="${openid}" />`
 export class GameRoom {
   readonly groupOpenid: string
   hostOpenid = ''
-  settings: Settings = { voteMode: 'public', speakMode: 'sequential', spyCount: null }
+  settings: Settings = { voteMode: 'public', speakMode: 'sequential' }
   phase: Phase = 'joining'
   players: Player[] = []
   round = 0
@@ -90,6 +88,10 @@ export class GameRoom {
 
   // ---------------------------------------------------------------- 开局与加入
 
+  private hint(openid: string, content: string, opts: { replyTo?: string; eventId?: string } = {}): void {
+    this.ctx.send({ type: 'markdown', ...opts, content: `${AT(openid)} ${content}` })
+  }
+
   open(host: { openid: string; nickname: string }, replyTo?: string): void {
     this.hostOpenid = host.openid
     this.phase = 'joining'
@@ -112,15 +114,15 @@ export class GameRoom {
 
   join(openid: string, nickname: string, replyTo?: string, eventId?: string): void {
     if (this.phase !== 'joining') {
-      this.ctx.send({ type: 'text', replyTo, eventId, content: '游戏已经开始了，等下一局吧。' })
+      this.hint(openid, '游戏已经开始了，等下一局吧。', { replyTo, eventId })
       return
     }
     if (this.players.some((p) => p.openid === openid)) {
-      this.ctx.send({ type: 'text', replyTo, eventId, content: '你已经在车上了。' })
+      this.hint(openid, '你已经在车上了。', { replyTo, eventId })
       return
     }
     if (this.players.length >= MAX_PLAYERS) {
-      this.ctx.send({ type: 'text', replyTo, eventId, content: `人满了（${MAX_PLAYERS} 人）。` })
+      this.hint(openid, `人满了（${MAX_PLAYERS} 人）。`, { replyTo, eventId })
       return
     }
     const player = this.makePlayer({ openid, nickname }, this.players.length + 1)
@@ -140,11 +142,11 @@ export class GameRoom {
 
   toggleConfig(byOpenid: string, key: string, eventId?: string): void {
     if (byOpenid !== this.hostOpenid) {
-      this.ctx.send({ type: 'text', eventId, content: '只有房主能改配置。' })
+      this.hint(byOpenid, '只有房主能改配置。', { eventId })
       return
     }
     if (this.phase !== 'joining') {
-      this.ctx.send({ type: 'text', eventId, content: '开局后不能再改配置了。' })
+      this.hint(byOpenid, '开局后不能再改配置了。', { eventId })
       return
     }
     let label = ''
@@ -157,10 +159,6 @@ export class GameRoom {
       this.settings.speakMode = this.settings.speakMode === 'sequential' ? 'free' : 'sequential'
       label = '发言'
       value = this.settings.speakMode === 'sequential' ? '顺序' : '自由'
-    } else if (key === 'spy') {
-      this.settings.spyCount = this.settings.spyCount === null ? 2 : this.settings.spyCount >= 4 ? null : this.settings.spyCount + 1
-      label = '卧底数'
-      value = this.settings.spyCount === null ? '自动' : `${this.settings.spyCount} 人`
     } else {
       return
     }
@@ -173,12 +171,12 @@ export class GameRoom {
 
   startByHost(byOpenid: string, replyTo?: string): void {
     if (byOpenid !== this.hostOpenid) {
-      this.ctx.send({ type: 'text', replyTo, content: '只有房主能开始。' })
+      this.hint(byOpenid, '只有房主能开始。', { replyTo })
       return
     }
     if (this.phase !== 'joining') return
     if (this.players.length < MIN_PLAYERS) {
-      this.ctx.send({ type: 'text', replyTo, content: `至少 ${MIN_PLAYERS} 人才能开始。` })
+      this.hint(byOpenid, `至少 ${MIN_PLAYERS} 人才能开始。`, { replyTo })
       return
     }
     this.startGame()
@@ -312,7 +310,7 @@ export class GameRoom {
     const player = this.byOpenid(openid)
     if (!player || !player.alive) return
     if (this.phase !== 'speaking') {
-      this.ctx.send({ type: 'text', replyTo, content: '现在不是发言阶段。' })
+      this.hint(openid, '现在不是发言阶段。', { replyTo })
       return
     }
     if (this.freeSpeech) {
@@ -322,7 +320,7 @@ export class GameRoom {
     }
     const current = this.order[this.speakerIdx]
     if (current !== player.seat) {
-      this.ctx.send({ type: 'text', replyTo, content: `还没轮到你，现在是 ${current ?? '?'}号。` })
+      this.hint(openid, `还没轮到你，现在是 ${current ?? '?'}号。`, { replyTo })
       return
     }
     this.advanceSpeaker()
@@ -397,39 +395,33 @@ export class GameRoom {
 
   castVote(voterOpenid: string, targetSeat: number, eventId?: string): void {
     if (this.phase !== 'voting') {
-      this.ctx.send({ type: 'text', eventId, content: '现在不是投票阶段。' })
+      this.hint(voterOpenid, '现在不是投票阶段。', { eventId })
       return
     }
     const voter = this.byOpenid(voterOpenid)
     if (!voter || !voter.alive) {
-      this.ctx.send({ type: 'text', eventId, content: '你不在本局存活玩家中。' })
+      this.hint(voterOpenid, '你不在本局存活玩家中。', { eventId })
       return
     }
     if (voter.idle) {
-      this.ctx.send({ type: 'text', eventId, content: '你已被判定为挂机，本局不参与投票。' })
+      this.hint(voterOpenid, '你已被判定为挂机，本局不参与投票。', { eventId })
       return
     }
     const target = this.bySeat(targetSeat)
     if (!target || !target.alive) {
-      this.ctx.send({ type: 'text', eventId, content: '该玩家不在可投范围内。' })
+      this.hint(voterOpenid, '该玩家不在可投范围内。', { eventId })
       return
     }
     if (this.isOvertime && !this.tieSeats.includes(targetSeat)) {
-      this.ctx.send({ type: 'text', eventId, content: '加时投票只能投给平票的玩家。' })
+      this.hint(voterOpenid, '加时投票只能投给平票的玩家。', { eventId })
       return
     }
     if (this.votes.has(voter.seat)) {
-      this.ctx.send({ type: 'text', eventId, content: '你已经投过了。' })
+      this.hint(voterOpenid, '你已经投过了。', { eventId })
       return
     }
+    // 投票成功不回复任何消息：按钮的 visited_label 会变成「已投」，避免刷屏
     this.votes.set(voter.seat, targetSeat)
-    this.ctx.send({
-      type: 'text',
-      eventId,
-      content: this.settings.voteMode === 'public'
-        ? `已记录：你投给了 ${targetSeat}号。`
-        : '已记录你的投票。',
-    })
     const pending = this.players.filter((p) => p.alive && !p.idle && !this.votes.has(p.seat))
     if (pending.length === 0) this.settle()
   }
@@ -463,13 +455,12 @@ export class GameRoom {
       this.nextRound()
       return
     }
-    if (this.settings.voteMode === 'public') {
-      const detail = [...this.votes.entries()]
+    const detail = this.settings.voteMode === 'public'
+      ? [...this.votes.entries()]
         .sort((a, b) => a[0] - b[0])
         .map(([voter, target]) => `${voter}号→${target}号`)
         .join('，')
-      this.ctx.send({ type: 'text', content: `投票明细：${detail}` })
-    }
+      : ''
     const counts = this.tally()
     const max = Math.max(...counts.values())
     const top = [...counts.entries()].filter(([, n]) => n === max).map(([seat]) => seat).sort((a, b) => a - b)
@@ -482,7 +473,10 @@ export class GameRoom {
       dead.alive = false
       this.ctx.send({
         type: 'markdown',
-        content: `**${dead.seat}号 ${AT(dead.openid)} 得 ${max} 票，出局。**`,
+        content: [
+          detail ? `投票明细：${detail}` : '',
+          `**${dead.seat}号 ${AT(dead.openid)} 得 ${max} 票，出局。**`,
+        ].filter(Boolean).join('\n\n'),
       })
       this.isOvertime = false
       this.tieSeats = []
@@ -492,8 +486,11 @@ export class GameRoom {
 
     if (this.isOvertime) {
       this.ctx.send({
-        type: 'text',
-        content: `再次平票（${top.join('、')}号），本轮无人出局，直接进入下一轮。`,
+        type: 'markdown',
+        content: [
+          detail ? `投票明细：${detail}` : '',
+          `再次平票（${top.join('、')}号），本轮无人出局，直接进入下一轮。`,
+        ].filter(Boolean).join('\n\n'),
       })
       this.isOvertime = false
       this.tieSeats = []
@@ -504,8 +501,11 @@ export class GameRoom {
     this.isOvertime = true
     this.tieSeats = top
     this.ctx.send({
-      type: 'text',
-      content: `平票（${top.join('、')}号），进入加时：仅这几位再发言一轮，然后重投。`,
+      type: 'markdown',
+      content: [
+        detail ? `投票明细：${detail}` : '',
+        `平票（${top.join('、')}号），进入加时：仅这几位再发言一轮，然后重投。`,
+      ].filter(Boolean).join('\n\n'),
     })
     this.beginSpeak(top, false)
   }
@@ -551,20 +551,26 @@ export class GameRoom {
     })
   }
 
-  /** 房主强制结束（debug 用） */
+  /** 房主强制结束（debug 用）：开局前只取消，不公布身份 */
   forceEnd(byOpenid: string, replyTo?: string): void {
     if (byOpenid !== this.hostOpenid) {
-      this.ctx.send({ type: 'text', replyTo, content: '只有房主能强制结束。' })
+      this.hint(byOpenid, '只有房主能强制结束。', { replyTo })
       return
     }
     if (this.phase === 'ended') return
+    if (this.phase === 'joining') {
+      this.phase = 'ended'
+      this.ctx.cancel()
+      this.ctx.send({ type: 'text', content: '房主结束了本局（游戏还没开始）。' })
+      return
+    }
     this.finish('房主强制结束')
   }
 
   /** 加入阶段退出；房主退出则转让房主 */
   leave(openid: string, replyTo?: string): void {
     if (this.phase !== 'joining') {
-      this.ctx.send({ type: 'text', replyTo, content: '开局后不能退出，只能打完或等房主强制结束。' })
+      this.hint(openid, '开局后不能退出，只能打完或等房主强制结束。', { replyTo })
       return
     }
     const player = this.byOpenid(openid)
@@ -634,18 +640,17 @@ export class GameRoom {
     this.ctx.send({ type: 'text', content: reason })
   }
 
+  /** 卧底人数只按规则自动：公开票型 5-7 人 2 个、8-10 人 3 个；隐藏票型固定 2 个 */
   private resolveSpyCount(): number {
     const n = this.players.length
     const auto = this.settings.voteMode === 'public' ? (n <= 7 ? 2 : 3) : 2
-    const wanted = this.settings.spyCount ?? auto
-    return Math.max(1, Math.min(wanted, Math.floor(n / 2)))
+    return Math.max(1, Math.min(auto, Math.floor(n / 2)))
   }
 
   private settingsSummary(): string {
     const vote = this.settings.voteMode === 'public' ? '公开票型' : '隐藏票型'
     const speak = this.settings.speakMode === 'sequential' ? '顺序发言' : '自由发言'
-    const spy = this.settings.spyCount === null ? '卧底自动' : `卧底 ${this.settings.spyCount} 人`
-    return `${vote} / ${speak} / ${spy}`
+    return `${vote} / ${speak}（卧底人数按人数自动）`
   }
 
   private lobbyButtons(): Button[] {
@@ -654,7 +659,6 @@ export class GameRoom {
       // 配置按钮不要 visited_label：带 visited 状态的按钮点过一次后可能就点不动了，需要能来回切
       { id: 'cfg_vote', label: '票型', data: 'cfg:vote', allowed: [this.hostOpenid], style: 1, rowBreak: true },
       { id: 'cfg_speak', label: '发言', data: 'cfg:speak', allowed: [this.hostOpenid], style: 1 },
-      { id: 'cfg_spy', label: '卧底数', data: 'cfg:spy', allowed: [this.hostOpenid], style: 1 },
     ]
   }
 
