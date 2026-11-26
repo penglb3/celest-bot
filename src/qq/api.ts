@@ -91,6 +91,14 @@ export class QQApi {
     return this.call(`/v2/groups/${encodeURIComponent(groupOpenid)}/messages`, { method: 'POST', body })
   }
 
+  /** 群成员信息（白名单能力；失败返回 null，调用方自己兜底） */
+  async memberInfo(groupOpenid: string, memberOpenid: string): Promise<{ username?: string; member_role?: string } | null> {
+    const r = await this.call<{ username?: string; member_role?: string }>(
+      `/v2/groups/${encodeURIComponent(groupOpenid)}/members/${encodeURIComponent(memberOpenid)}`,
+    )
+    return r.ok ? r.json : null
+  }
+
   async ackInteraction(interactionId: string, code = 0): Promise<ApiResult> {
     return this.call(`/interactions/${encodeURIComponent(interactionId)}`, { method: 'PUT', body: { code } })
   }

@@ -19,7 +19,7 @@ export interface ServiceOptions {
   log?: (line: string) => void
 }
 
-const COMMANDS = ['谁是卧底', '加入', '开始', '过', '帮助'] as const
+const COMMANDS = ['谁是卧底', '加入', '退出', '开始', '结束', '过', '帮助'] as const
 
 /** 把网关事件翻译成房间动作，并把房间要发的东西按顺序发到群里 */
 export class UndercoverService {
@@ -30,6 +30,8 @@ export class UndercoverService {
   private readonly queues = new Map<string, Promise<void>>()
   private readonly replyCount = new Map<string, number>()
   private readonly lastMsgId = new Map<string, string>()
+  private readonly names = new Map<string, Map<string, string>>()
+  private readonly memberNameCache = new Map<string, string>()
   private botOpenid = process.env.CELEST_BOT_OPENID ?? ''
   private readonly allowedGroups = new Set(
     (process.env.CELEST_GROUPS ?? '').split(/[\s,;]+/).filter(Boolean),
@@ -66,7 +68,10 @@ export class UndercoverService {
     if (!group || !openid || !msgId) return
 
     if (!this.allowed(group)) return
+    if (!this.names.has(group)) this.names.set(group, new Map())
+    this.names.get(group)?.set(openid, author.member_nickname || `玩家${openid.slice(-4)}`)
     this.lastMsgId.set(group, msgId)
+    this.log(`[群 ${mask(group)}] ${author.member_nickname ?? mask(openid)}: ${String(d.content ?? '').slice(0, 60)}`)
     const room = this.rooms.get(group)
     if (room) room.lastMsgId = msgId
 
@@ -126,8 +131,11 @@ export class UndercoverService {
     }
 
     if (command.startsWith('加入')) room.join(openid, nickname, msgId)
+    else if (command.startsWith('退出')) room.leave(openid, msgId)
     else if (command.startsWith('开始')) room.startByHost(openid, msgId)
+    else if (command.startsWith('结束')) room.forceEnd(openid, msgId)
     else if (command.startsWith('过')) room.pass(openid, msgId)
+    this.log(`指令 ${command}（${nickname}）`)
     this.cleanupIfEnded(group)
   }
 
@@ -152,7 +160,10 @@ export class UndercoverService {
       return
     }
 
-    if (buttonData.startsWith('cfg:')) {
+    this.log(`按钮 ${buttonData}（${mask(openid)}）`)
+    if (buttonData === 'join') {
+      void this.joinByButton(group, openid, rootEventId)
+    } else if (buttonData.startsWith('cfg:')) {
       room.toggleConfig(openid, buttonData.slice(4), rootEventId)
     } else if (buttonData.startsWith('vote:')) {
       const seat = Number(buttonData.slice(5))
@@ -233,6 +244,23 @@ export class UndercoverService {
   private nextSeq(): number {
     this.seqCounter = (this.seqCounter % 2_000_000_000) + 1
     return this.seqCounter
+  }
+
+  /** 点「加入」按钮：互动事件里没有昵称，先查群成员信息，查不到再退回缓存/占位名 */
+  private async joinByButton(group: string, openid: string, eventId?: string): Promise<void> {
+    const room = this.rooms.get(group)
+    if (!room) {
+      this.enqueue(group, () => this.deliver(group, { type: 'text', eventId, content: '当前没有进行中的游戏。' }))
+      return
+    }
+    const cacheKey = `${group}:${openid}`
+    let name = this.names.get(group)?.get(openid) ?? this.memberNameCache.get(cacheKey)
+    if (!name) {
+      const info = await this.api.memberInfo(group, openid).catch(() => null)
+      name = info?.username
+      if (name) this.memberNameCache.set(cacheKey, name)
+    }
+    room.join(openid, name ?? `玩家${openid.slice(-4)}`, undefined, eventId)
   }
 
   private allowed(group: string): boolean {

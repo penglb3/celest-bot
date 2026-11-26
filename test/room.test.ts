@@ -85,7 +85,7 @@ test('开局：发身份消息带词组编号、每人一个按钮、卧底数�
     const btn: Button | undefined = identity.buttons?.find((b) => b!.label === String(p.seat))
     assert.ok(btn, `${p.seat}号应该有按钮`)
     assert.deepEqual(btn.allowed, [p.openid], '按钮只允许本人点')
-    assert.equal(btn.visitedLabel, `词:${p.word}`)
+    assert.equal(btn.visitedLabel, p.word)
   }
 })
 
@@ -153,7 +153,7 @@ test('平民杀光卧底获胜', () => {
   assert.match(summary?.content ?? '', /词组 #1/)
 })
 
-test('自由发言：所有人发言/过完自动进入投票', () => {
+test('自由发言：只有显式 /过 才算完成，光说话不结束', () => {
   const ctx = new FakeCtx()
   const room = new GameRoom('g2', ctx, () => 0)
   room.open({ openid: 'u1', nickname: '房主' }, 'm1')
@@ -161,7 +161,15 @@ test('自由发言：所有人发言/过完自动进入投票', () => {
   for (let i = 2; i <= 5; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
   room.startByHost('u1', 'm-start')
   assert.equal(room.phase, 'speaking')
+
   for (const p of room.players) room.noteActivity(p.openid)
+  assert.equal(room.phase, 'speaking', '只是说话不算过')
+
+  for (const p of room.players.slice(0, -1)) room.pass(p.openid)
+  assert.equal(room.phase, 'speaking', '还有人没过')
+  const last = room.players.at(-1)
+  assert.ok(last)
+  room.pass(last.openid)
   assert.equal(room.phase, 'voting')
 })
 
@@ -222,3 +230,30 @@ function setupUnstarted(): { ctx: FakeCtx; room: GameRoom } {
   room.join('u2', '玩家2', 'm2')
   return { ctx, room }
 }
+
+
+test('加入阶段可以退出；房主退出后转让房主', () => {
+  const { ctx, room } = setupUnstarted()
+  room.join('u3', '玩家3', 'm3')
+  room.leave('u2', 'm4')
+  assert.equal(room.players.length, 2)
+  assert.equal(room.byOpenid('u2'), undefined)
+
+  room.leave('u1', 'm5')
+  assert.equal(room.hostOpenid, 'u3')
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /房主转给/)
+  assert.equal(room.byOpenid('u3')?.seat, 1)
+})
+
+test('只有房主能强制结束，结束后公布所有身份', () => {
+  const { ctx, room } = setup(5)
+  room.forceEnd('u2', 'm-x')
+  assert.match(ctx.lastText(), /只有房主/)
+  assert.equal(room.phase, 'speaking')
+
+  room.forceEnd('u1', 'm-y')
+  assert.equal(room.phase, 'ended')
+  const summary = ctx.markdowns().at(-1)
+  assert.match(summary?.content ?? '', /房主强制结束/)
+  assert.match(summary?.content ?? '', /词：/)
+})

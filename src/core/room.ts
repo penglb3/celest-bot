@@ -37,6 +37,8 @@ export interface Button {
   allowed?: string[]
   visitedLabel?: string
   style?: number
+  /** true = 从这一颗按钮开始换行 */
+  rowBreak?: boolean
 }
 
 export type OutMessage =
@@ -100,25 +102,25 @@ export class GameRoom {
         '',
         `房主：${AT(host.openid)}`,
         '',
-        `上车：@机器人 /加入（${MIN_PLAYERS}~${MAX_PLAYERS} 人，${JOIN_TIMEOUT_MS / 60_000} 分钟无人加入自动开始或取消）`,
+        `上车：点下方「加入」按钮，或 @机器人 /加入（${MIN_PLAYERS}~${MAX_PLAYERS} 人，${JOIN_TIMEOUT_MS / 60_000} 分钟无人加入自动开始或取消）`,
         '房主可点下方按钮调整配置：',
       ].join('\n'),
-      buttons: this.configButtons(),
+      buttons: this.lobbyButtons(),
     })
     this.armJoinTimer()
   }
 
-  join(openid: string, nickname: string, replyTo?: string): void {
+  join(openid: string, nickname: string, replyTo?: string, eventId?: string): void {
     if (this.phase !== 'joining') {
-      this.ctx.send({ type: 'text', replyTo, content: '游戏已经开始了，等下一局吧。' })
+      this.ctx.send({ type: 'text', replyTo, eventId, content: '游戏已经开始了，等下一局吧。' })
       return
     }
     if (this.players.some((p) => p.openid === openid)) {
-      this.ctx.send({ type: 'text', replyTo, content: '你已经在车上了。' })
+      this.ctx.send({ type: 'text', replyTo, eventId, content: '你已经在车上了。' })
       return
     }
     if (this.players.length >= MAX_PLAYERS) {
-      this.ctx.send({ type: 'text', replyTo, content: `人满了（${MAX_PLAYERS} 人）。` })
+      this.ctx.send({ type: 'text', replyTo, eventId, content: `人满了（${MAX_PLAYERS} 人）。` })
       return
     }
     const player = this.makePlayer({ openid, nickname }, this.players.length + 1)
@@ -126,6 +128,7 @@ export class GameRoom {
     this.ctx.send({
       type: 'text',
       replyTo,
+      eventId,
       content: `${player.seat}号 ${player.nickname} 加入，当前 ${this.players.length} 人。`,
     })
     if (this.players.length >= MAX_PLAYERS) {
@@ -221,22 +224,28 @@ export class GameRoom {
   private sendIdentity(): void {
     const pair = this.pair
     if (!pair) return
+    const spyCount = this.players.filter((p) => p.isSpy).length
+    // TODO(UI): 每行按钮数目前按最长词粗估（5/4/3），需要实测不同词长下 visited_label 是否被省略号截断
+    const maxLen = Math.max(...this.players.map((p) => p.word.length))
+    const perRow = maxLen <= 2 ? 5 : maxLen <= 3 ? 4 : 3
     this.ctx.send({
       type: 'markdown',
       content: [
         `## 本局词组 #${pair.id}`,
+        `${this.players.length} 人局 · **卧底 ${spyCount} 人**`,
         '',
         ...this.players.map((p) => `${p.seat}号：${AT(p.openid)}`),
         '',
         '点自己编号的按钮看词，别人点不了你的按钮。',
       ].join('\n'),
-      buttons: this.players.map((p) => ({
+      buttons: this.players.map((p, i) => ({
         id: `id_${p.seat}`,
         label: String(p.seat),
         data: `id:${p.seat}`,
         allowed: [p.openid],
-        visitedLabel: `词:${p.word}`,
+        visitedLabel: p.word,
         style: 1,
+        rowBreak: i > 0 && i % perRow === 0,
       })),
     })
   }
@@ -335,7 +344,8 @@ export class GameRoom {
   }
 
   private maybeFinishFreeSpeech(): void {
-    const pending = this.players.filter((p) => p.alive && !p.idle && !p.spoke && !p.passed)
+    // 自由发言也只认「@机器人 /过」，没过的玩家等 180s 超时
+    const pending = this.players.filter((p) => p.alive && !p.idle && !p.passed)
     if (pending.length === 0) this.beginVote()
   }
 
@@ -417,7 +427,7 @@ export class GameRoom {
       type: 'text',
       eventId,
       content: this.settings.voteMode === 'public'
-        ? `已记录：你投给了 ${targetSeat}号${this.tallyText()}`
+        ? `已记录：你投给了 ${targetSeat}号。`
         : '已记录你的投票。',
     })
     const pending = this.players.filter((p) => p.alive && !p.idle && !this.votes.has(p.seat))
@@ -452,6 +462,13 @@ export class GameRoom {
       this.ctx.send({ type: 'text', content: '这轮没有人投票，进入下一轮。' })
       this.nextRound()
       return
+    }
+    if (this.settings.voteMode === 'public') {
+      const detail = [...this.votes.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([voter, target]) => `${voter}号→${target}号`)
+        .join('，')
+      this.ctx.send({ type: 'text', content: `投票明细：${detail}` })
     }
     const counts = this.tally()
     const max = Math.max(...counts.values())
@@ -497,11 +514,11 @@ export class GameRoom {
     const civ = this.players.filter((p) => p.alive && !p.isSpy).length
     const spy = this.players.filter((p) => p.alive && p.isSpy).length
     if (spy === 0) {
-      this.end('civil')
+      this.finish('平民胜利')
       return
     }
     if (civ < spy || civ === 1) {
-      this.end('spy')
+      this.finish('卧底胜利')
       return
     }
     this.nextRound()
@@ -517,20 +534,67 @@ export class GameRoom {
     this.beginSpeak(this.speakableSeats(), this.settings.speakMode === 'free' && !this.isOvertime)
   }
 
-  private end(winner: 'civil' | 'spy'): void {
+  private finish(title: string): void {
     this.phase = 'ended'
     this.ctx.cancel()
     const pair = this.pair
     this.ctx.send({
       type: 'markdown',
       content: [
-        `## 游戏结束 · ${winner === 'civil' ? '平民胜利' : '卧底胜利'}`,
+        `## 游戏结束 · ${title}`,
         pair ? `词组 #${pair.id}` : '',
         '',
         ...this.players.map(
           (p) => `${p.seat}号 ${AT(p.openid)} 词：${p.word}（${p.isSpy ? '卧底' : '平民'}）${p.alive ? '' : ' · 已出局'}`,
         ),
       ].filter(Boolean).join('\n'),
+    })
+  }
+
+  /** 房主强制结束（debug 用） */
+  forceEnd(byOpenid: string, replyTo?: string): void {
+    if (byOpenid !== this.hostOpenid) {
+      this.ctx.send({ type: 'text', replyTo, content: '只有房主能强制结束。' })
+      return
+    }
+    if (this.phase === 'ended') return
+    this.finish('房主强制结束')
+  }
+
+  /** 加入阶段退出；房主退出则转让房主 */
+  leave(openid: string, replyTo?: string): void {
+    if (this.phase !== 'joining') {
+      this.ctx.send({ type: 'text', replyTo, content: '开局后不能退出，只能打完或等房主强制结束。' })
+      return
+    }
+    const player = this.byOpenid(openid)
+    if (!player) return
+    const wasHost = openid === this.hostOpenid
+    this.players = this.players.filter((p) => p.openid !== openid)
+    this.players.forEach((p, i) => {
+      p.seat = i + 1
+    })
+    if (this.players.length === 0) {
+      this.cancelGame('人走光了，本局取消。')
+      return
+    }
+    if (wasHost) {
+      const next = this.players[0]
+      if (next) {
+        this.hostOpenid = next.openid
+        this.ctx.send({
+          type: 'markdown',
+          replyTo,
+          content: `房主 ${player.nickname} 退出，房主转给 ${AT(next.openid)}，配置按钮已更新。`,
+          buttons: this.lobbyButtons(),
+        })
+        return
+      }
+    }
+    this.ctx.send({
+      type: 'text',
+      replyTo,
+      content: `${player.nickname} 退出，当前 ${this.players.length} 人。`,
     })
   }
 
@@ -584,11 +648,13 @@ export class GameRoom {
     return `${vote} / ${speak} / ${spy}`
   }
 
-  private configButtons(): Button[] {
+  private lobbyButtons(): Button[] {
     return [
-      { id: 'cfg_vote', label: '票型', data: 'cfg:vote', allowed: [this.hostOpenid], visitedLabel: '已切换', style: 1 },
-      { id: 'cfg_speak', label: '发言', data: 'cfg:speak', allowed: [this.hostOpenid], visitedLabel: '已切换', style: 1 },
-      { id: 'cfg_spy', label: '卧底数', data: 'cfg:spy', allowed: [this.hostOpenid], visitedLabel: '已切换', style: 1 },
+      { id: 'join_btn', label: '加入', data: 'join', style: 4 },
+      // 配置按钮不要 visited_label：带 visited 状态的按钮点过一次后可能就点不动了，需要能来回切
+      { id: 'cfg_vote', label: '票型', data: 'cfg:vote', allowed: [this.hostOpenid], style: 1, rowBreak: true },
+      { id: 'cfg_speak', label: '发言', data: 'cfg:speak', allowed: [this.hostOpenid], style: 1 },
+      { id: 'cfg_spy', label: '卧底数', data: 'cfg:spy', allowed: [this.hostOpenid], style: 1 },
     ]
   }
 

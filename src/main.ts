@@ -51,7 +51,6 @@ const api = new QQApi(appId, appSecret)
 const service = new UndercoverService(api, { log })
 const gateway = new Gateway(api, {
   log,
-  onReady: () => service.onDispatch('READY', {}),
   onDispatch: (eventName, data, rootEventId) => service.onDispatch(eventName, data, rootEventId),
 })
 

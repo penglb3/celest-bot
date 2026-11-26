@@ -10,23 +10,35 @@ const PER_ROW = 5
 export function buildKeyboard(buttons: Button[]): KeyboardPayload | undefined {
   if (buttons.length === 0) return undefined
   const rows: Array<{ buttons: unknown[] }> = []
-  for (let i = 0; i < buttons.length; i += PER_ROW) {
-    rows.push({
-      buttons: buttons.slice(i, i + PER_ROW).map((b) => ({
+  let current: Button[] = []
+  for (const b of buttons) {
+    if (b.rowBreak && current.length > 0) {
+      rows.push({ buttons: current.map(toPayload) })
+      current = []
+    }
+    current.push(b)
+    if (current.length >= PER_ROW) {
+      rows.push({ buttons: current.map(toPayload) })
+      current = []
+    }
+  }
+  if (current.length > 0) rows.push({ buttons: current.map(toPayload) })
+  return { content: { rows } }
+}
+
+function toPayload(b: Button): unknown {
+  return ({
         id: b.id,
         render_data: {
           label: b.label.slice(0, 10),
           ...(b.visitedLabel ? { visited_label: b.visitedLabel.slice(0, 10) } : {}),
           style: b.style ?? 1,
         },
-        action: {
-          type: 1,
-          permission: b.allowed ? { type: 0, specify_user_ids: b.allowed } : { type: 2 },
-          data: b.data,
-          unsupport_tips: '当前 QQ 版本不支持按钮，请升级',
-        },
-      })),
-    })
-  }
-  return { content: { rows } }
+    action: {
+      type: 1,
+      permission: b.allowed ? { type: 0, specify_user_ids: b.allowed } : { type: 2 },
+      data: b.data,
+      unsupport_tips: '当前 QQ 版本不支持按钮，请升级',
+    },
+  })
 }
