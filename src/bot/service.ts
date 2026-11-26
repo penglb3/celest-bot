@@ -1,0 +1,267 @@
+import { GameRoom, type OutMessage, type RoomCtx } from '../core/room.ts'
+import type { QQApi, MessageBody } from '../qq/api.ts'
+import { buildKeyboard } from '../qq/keyboard.ts'
+
+interface GroupAuthor {
+  member_openid?: string
+  member_nickname?: string
+  bot?: boolean
+}
+
+interface InteractionData {
+  type?: number
+  data?: { resolved?: { button_data?: string; button_id?: string } }
+  group_openid?: string
+  group_member_openid?: string
+}
+
+export interface ServiceOptions {
+  log?: (line: string) => void
+}
+
+const COMMANDS = ['谁是卧底', '加入', '开始', '过', '帮助'] as const
+
+/** 把网关事件翻译成房间动作，并把房间要发的东西按顺序发到群里 */
+export class UndercoverService {
+  private readonly api: QQApi
+  private readonly log: (line: string) => void
+  private readonly rooms = new Map<string, GameRoom>()
+  private readonly timers = new Map<string, NodeJS.Timeout>()
+  private readonly queues = new Map<string, Promise<void>>()
+  private readonly replyCount = new Map<string, number>()
+  private readonly lastMsgId = new Map<string, string>()
+  private botOpenid = process.env.CELEST_BOT_OPENID ?? ''
+  private readonly allowedGroups = new Set(
+    (process.env.CELEST_GROUPS ?? '').split(/[\s,;]+/).filter(Boolean),
+  )
+  private seqCounter = 1
+
+  constructor(api: QQApi, options: ServiceOptions = {}) {
+    this.api = api
+    this.log = options.log ?? ((line) => console.log(`[bot] ${line}`))
+  }
+
+  // ---------------------------------------------------------------- 事件入口
+
+  onDispatch(eventName: string, d: Record<string, unknown>, rootEventId?: string): void {
+    if (eventName === 'READY') {
+      this.log('READY，开始接收事件')
+      return
+    }
+    if (eventName === 'GROUP_AT_MESSAGE_CREATE' || eventName === 'GROUP_MESSAGE_CREATE') {
+      this.onGroupMessage(d)
+      return
+    }
+    if (eventName === 'INTERACTION_CREATE') {
+      this.onInteraction(d as unknown as InteractionData, rootEventId)
+    }
+  }
+
+  private onGroupMessage(d: Record<string, unknown>): void {
+    const author = (d.author ?? {}) as GroupAuthor
+    if (author.bot === true) return
+    const group = String(d.group_openid ?? '')
+    const openid = String(author.member_openid ?? '')
+    const msgId = String(d.id ?? '')
+    if (!group || !openid || !msgId) return
+
+    if (!this.allowed(group)) return
+    this.lastMsgId.set(group, msgId)
+    const room = this.rooms.get(group)
+    if (room) room.lastMsgId = msgId
+
+    const { ids, rest } = splitMentions(String(d.content ?? ''))
+    if (!this.botOpenid && ids.length > 0 && rest.startsWith('/')) {
+      this.botOpenid = ids[0] ?? ''
+      this.log(`记录机器人 member_openid=${mask(this.botOpenid)}`)
+    }
+    const atBot = this.botOpenid ? ids.includes(this.botOpenid) : ids.length > 0
+    const command = rest.replace(/^\//, '').trim()
+    const isCommand = COMMANDS.some((c) => command.startsWith(c))
+
+    if (isCommand && atBot) {
+      this.handleCommand(group, openid, author.member_nickname || `玩家${openid.slice(-4)}`, command, msgId)
+      return
+    }
+
+    if (room) {
+      const player = room.byOpenid(openid)
+      if (player) room.noteActivity(openid)
+    }
+    this.cleanupIfEnded(group)
+  }
+
+  private handleCommand(group: string, openid: string, nickname: string, command: string, msgId: string): void {
+    if (command.startsWith('帮助')) {
+      this.enqueue(group, () => this.deliver(group, {
+        type: 'text',
+        replyTo: msgId,
+        content: [
+          '/谁是卧底 —— 开一局（你成为房主）',
+          '/加入 —— 加入当前房间',
+          '/开始 —— 房主提前开始（4 人起）',
+          '/过 —— 发言阶段表示说完了',
+          '配置与投票都用消息里的按钮。',
+        ].join('\n'),
+      }))
+      return
+    }
+
+    if (command.startsWith('谁是卧底')) {
+      const existing = this.rooms.get(group)
+      if (existing && existing.phase !== 'ended') {
+        this.enqueue(group, () => this.deliver(group, { type: 'text', replyTo: msgId, content: '本群已经有一局在进行中，先打完这局。' }))
+        return
+      }
+      const room = new GameRoom(group, this.makeCtx(group))
+      this.rooms.set(group, room)
+      room.open({ openid, nickname }, msgId)
+      return
+    }
+
+    const room = this.rooms.get(group)
+    if (!room) {
+      this.enqueue(group, () => this.deliver(group, { type: 'text', replyTo: msgId, content: '当前没有进行中的游戏，发 /谁是卧底 开一局。' }))
+      return
+    }
+
+    if (command.startsWith('加入')) room.join(openid, nickname, msgId)
+    else if (command.startsWith('开始')) room.startByHost(openid, msgId)
+    else if (command.startsWith('过')) room.pass(openid, msgId)
+    this.cleanupIfEnded(group)
+  }
+
+  private onInteraction(d: InteractionData, rootEventId?: string): void {
+    if (d.type !== 11) return
+    const group = String(d.group_openid ?? '')
+    const openid = String(d.group_member_openid ?? '')
+    const buttonData = String(d.data?.resolved?.button_data ?? '')
+    const interactionId = String((d as unknown as { id?: string }).id ?? '')
+
+    // 3 秒内必须应答：先 fire-and-forget，再做业务
+    if (interactionId) {
+      void this.api.ackInteraction(interactionId).then((r) => {
+        if (!r.ok) this.log(`互动应答失败：${r.errors.join('; ')}`)
+      })
+    }
+    if (!group || !openid || !buttonData || !this.allowed(group)) return
+
+    const room = this.rooms.get(group)
+    if (!room) {
+      this.enqueue(group, () => this.deliver(group, { type: 'text', eventId: rootEventId, content: '这局已经结束了。' }))
+      return
+    }
+
+    if (buttonData.startsWith('cfg:')) {
+      room.toggleConfig(openid, buttonData.slice(4), rootEventId)
+    } else if (buttonData.startsWith('vote:')) {
+      const seat = Number(buttonData.slice(5))
+      if (Number.isFinite(seat)) room.castVote(openid, seat, rootEventId)
+    } else if (buttonData.startsWith('id:')) {
+      const seat = Number(buttonData.slice(3))
+      const player = room.bySeat(seat)
+      if (player && player.openid !== openid) {
+        this.enqueue(group, () => this.deliver(group, { type: 'text', eventId: rootEventId, content: '这不是你的身份按钮。' }))
+      }
+      // 点了自己的：只应答；词通过按钮的 visited_label 展示
+    }
+    this.cleanupIfEnded(group)
+  }
+
+  // ---------------------------------------------------------------- 发送
+
+  private makeCtx(group: string): RoomCtx {
+    return {
+      now: () => Date.now(),
+      send: (msg: OutMessage) => {
+        this.enqueue(group, () => this.deliver(group, msg))
+      },
+      schedule: (fn: () => void, ms: number) => {
+        const prev = this.timers.get(group)
+        if (prev) clearTimeout(prev)
+        this.timers.set(group, setTimeout(fn, ms))
+      },
+      cancel: () => {
+        const prev = this.timers.get(group)
+        if (prev) clearTimeout(prev)
+        this.timers.delete(group)
+      },
+    }
+  }
+
+  private enqueue(group: string, task: () => Promise<void>): void {
+    const prev = this.queues.get(group) ?? Promise.resolve()
+    const next = prev.then(task).catch((err: unknown) => {
+      this.log(`发送失败：${(err as Error).message}`)
+    })
+    this.queues.set(group, next)
+  }
+
+  private bodyOf(msg: OutMessage): MessageBody {
+    if (msg.type === 'text') return { msg_type: 0, content: msg.content }
+    const keyboard = msg.buttons ? buildKeyboard(msg.buttons) : undefined
+    return { msg_type: 2, markdown: { content: msg.content }, ...(keyboard ? { keyboard } : {}) }
+  }
+
+  private async deliver(group: string, msg: OutMessage): Promise<void> {
+    const body = this.bodyOf(msg)
+    const anchor = msg.replyTo ?? this.lastMsgId.get(group)
+    const used = anchor ? (this.replyCount.get(anchor) ?? 0) : 99
+
+    if (msg.eventId) {
+      const r = await this.api.sendGroup(group, { ...body, event_id: msg.eventId })
+      if (r.ok) {
+        this.log(`按钮回复成功（event_id）`)
+        return
+      }
+      this.log(`按钮回复失败（${r.errors.join('; ')}），改主动消息`)
+    } else if (anchor && used < 4) {
+      const seq = used + 1
+      const r = await this.api.sendGroup(group, { ...body, msg_id: anchor, msg_seq: seq })
+      if (r.ok) {
+        this.replyCount.set(anchor, seq)
+        if (this.replyCount.size > 1000) this.replyCount.clear()
+        return
+      }
+      this.log(`被动回复失败（${r.errors.join('; ')}），改主动消息`)
+    }
+
+    const r = await this.api.sendGroup(group, { ...body, msg_seq: this.nextSeq() })
+    if (!r.ok) this.log(`主动消息发送失败：${r.errors.join('; ')}`)
+  }
+
+  private nextSeq(): number {
+    this.seqCounter = (this.seqCounter % 2_000_000_000) + 1
+    return this.seqCounter
+  }
+
+  private allowed(group: string): boolean {
+    return this.allowedGroups.size === 0 || this.allowedGroups.has(group)
+  }
+
+  private cleanupIfEnded(group: string): void {
+    const room = this.rooms.get(group)
+    if (room && room.phase === 'ended') {
+      this.timers.delete(group)
+      this.rooms.delete(group)
+    }
+  }
+}
+
+function splitMentions(content: string): { ids: string[]; rest: string } {
+  const ids: string[] = []
+  let rest = content
+  const re = /^\s*<@!?([A-Za-z0-9_-]+)>\s*/
+  for (;;) {
+    const m = re.exec(rest)
+    if (!m) break
+    const id = m[1]
+    if (id) ids.push(id)
+    rest = rest.slice(m[0].length)
+  }
+  return { ids, rest: rest.trim() }
+}
+
+function mask(value: string): string {
+  return value.length <= 8 ? value : `${value.slice(0, 4)}…${value.slice(-4)}`
+}

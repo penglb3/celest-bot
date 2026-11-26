@@ -1,0 +1,22 @@
+[
+  { "id": 1, "civil": "苹果", "undercover": "梨" },
+  { "id": 2, "civil": "可乐", "undercover": "雪碧" },
+  { "id": 3, "civil": "豆浆", "undercover": "牛奶" },
+  { "id": 4, "civil": "电风扇", "undercover": "空调" },
+  { "id": 5, "civil": "电影院", "undercover": "剧院" },
+  { "id": 6, "civil": "飞机", "undercover": "火箭" },
+  { "id": 7, "civil": "洗发水", "undercover": "沐浴露" },
+  { "id": 8, "civil": "蜡烛", "undercover": "台灯" },
+  { "id": 9, "civil": "医生", "undercover": "护士" },
+  { "id": 10, "civil": "高铁", "undercover": "地铁" },
+  { "id": 11, "civil": "火锅", "undercover": "烧烤" },
+  { "id": 12, "civil": "微信", "undercover": "QQ" },
+  { "id": 13, "civil": "篮球", "undercover": "排球" },
+  { "id": 14, "civil": "雨伞", "undercover": "帐篷" },
+  { "id": 15, "civil": "咖啡", "undercover": "奶茶" },
+  { "id": 16, "civil": "键盘", "undercover": "钢琴" },
+  { "id": 17, "civil": "警察", "undercover": "保安" },
+  { "id": 18, "civil": "眼影", "undercover": "口红" },
+  { "id": 19, "civil": "拖鞋", "undercover": "凉鞋" },
+  { "id": 20, "civil": "粽子", "undercover": "汤圆" }
+]

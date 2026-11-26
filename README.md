@@ -1,1 +1,80 @@
-# celest-bot
+# celest-bot · QQ 群「谁是卧底」
+
+QQ 官方机器人实现的群内「谁是卧底」：房主开局、按钮配置、群内按钮发身份、顺序/自由发言、按钮投票、加时报底。
+
+- 运行时：**Node 24+**（直接跑 TypeScript，零构建、零运行时依赖）
+- 部署：单进程长驻（systemd），一台 2C2G 小机器足够
+- 设计：`src/core/` 是纯状态机（不碰网络/时钟），`src/qq/` 只做 QQ I/O，单测用假时钟覆盖平票、加时、挂机、胜负
+
+平台能力验证结论（按钮只能挂 markdown、`event_id` 用网关 root id 等）见 [spike/FINDINGS.md](spike/FINDINGS.md)。
+
+## 目录
+
+```
+data/words.json        20 组带编号的词对（civil=平民词，undercover=卧底词）
+src/core/room.ts       纯状态机：加入/配置/发身份/发言/投票/结算/胜负
+src/core/words.ts      词库读取与随机
+src/qq/api.ts          access_token、发消息、应答互动
+src/qq/gateway.ts      网关长连接（心跳 + 重连）
+src/qq/keyboard.ts     按钮 → 内联键盘（5 个一行）
+src/bot/service.ts     事件 → 房间动作 → 按序发送（被动优先、失败转主动）
+src/main.ts            入口
+test/room.test.ts      状态机单测
+spike/                 能力验证探针（一次性工具）
+```
+
+## 指令
+
+| 指令 | 说明 |
+| --- | --- |
+| `@机器人 /谁是卧底` | 开一局，发起人成为房主 |
+| `@机器人 /加入` | 加入当前房间（4~10 人） |
+| `@机器人 /开始` | 房主提前开始（4 人起） |
+| `@机器人 /过` | 发言阶段表示说完了 |
+| `@机器人 /帮助` | 指令列表 |
+
+不需要指令的部分：房主点开局消息里的「票型 / 发言 / 卧底数」按钮改配置（每次点击回一条“房主已调整…”）；投票阶段点编号按钮投票；发身份点自己编号的按钮看词。
+
+## 运行
+
+```bash
+# 依赖只用于类型检查，运行时不需要
+npm install
+
+# 类型检查 / 单测
+npm run typecheck
+npm test
+
+# 本地跑（读 ../env-secrets.sh 里的 QQ_BOT_APP_ID / QQ_BOT_APP_SECRET）
+node src/main.ts --env-file ../env-secrets.sh
+```
+
+环境变量：
+
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `QQ_BOT_APP_ID` | 是 | 机器人 AppID |
+| `QQ_BOT_APP_SECRET` | 是 | 机器人 AppSecret |
+| `CELEST_GROUPS` | 否 | 只在这些群响应，逗号分隔的 group_openid；留空 = 所有群 |
+| `CELEST_BOT_OPENID` | 否 | 机器人自己的 group member_openid；不填则首次 `@机器人 /命令` 时自动学习 |
+| `QQ_API_BASE` | 否 | 默认 `https://api.bot.qq.com` |
+
+## 部署（systemd）
+
+```bash
+sudo mkdir -p /opt/celest-bot /etc/celest-bot
+sudo rsync -a --exclude node_modules --exclude spike/logs ./ /opt/celest-bot/
+sudo install -m 600 /dev/null /etc/celest-bot/env   # 写入 QQ_BOT_APP_ID / QQ_BOT_APP_SECRET / CELEST_GROUPS
+sudo cp deploy/celest-bot.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now celest-bot
+sudo journalctl -u celest-bot -f
+```
+
+`Restart=always` 兜住崩溃；进程退出即弃局（本实现不持久化对局）。
+
+## 已知限制
+
+- 同一 AppID 只允许一条网关连接：本服务与 `qq-doc-group-automation` 的定时推送可以共存（后者不连网关），但不能再起第二个 celest-bot。
+- 不持久化：重启/崩溃即丢局。
+- 被动回复每个 `msg_id` 最多 5 次，发满后自动转主动消息（单群每天 1000 条上限）。
+- 群聊 @ 与按钮都依赖 markdown 消息；纯文本消息无法挂按钮。

@@ -1,0 +1,19 @@
+[Unit]
+Description=celest-bot (QQ 谁是卧底)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/celest-bot
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node src/main.ts --env-file /etc/celest-bot/env
+Restart=always
+RestartSec=3
+# 优雅退出：给正在发送的消息一点时间
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

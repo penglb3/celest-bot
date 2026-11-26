@@ -1,0 +1,32 @@
+import type { Button } from '../core/room.ts'
+
+export interface KeyboardPayload {
+  content: { rows: Array<{ buttons: unknown[] }> }
+}
+
+const PER_ROW = 5
+
+/** 按钮 → 内联键盘。按钮只能挂在 markdown 消息上（实测）。 */
+export function buildKeyboard(buttons: Button[]): KeyboardPayload | undefined {
+  if (buttons.length === 0) return undefined
+  const rows: Array<{ buttons: unknown[] }> = []
+  for (let i = 0; i < buttons.length; i += PER_ROW) {
+    rows.push({
+      buttons: buttons.slice(i, i + PER_ROW).map((b) => ({
+        id: b.id,
+        render_data: {
+          label: b.label.slice(0, 10),
+          ...(b.visitedLabel ? { visited_label: b.visitedLabel.slice(0, 10) } : {}),
+          style: b.style ?? 1,
+        },
+        action: {
+          type: 1,
+          permission: b.allowed ? { type: 0, specify_user_ids: b.allowed } : { type: 2 },
+          data: b.data,
+          unsupport_tips: '当前 QQ 版本不支持按钮，请升级',
+        },
+      })),
+    })
+  }
+  return { content: { rows } }
+}

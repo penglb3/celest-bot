@@ -1,0 +1,224 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { GameRoom, type Button, type OutMessage, type RoomCtx } from '../src/core/room.ts'
+
+class FakeCtx implements RoomCtx {
+  messages: OutMessage[] = []
+  private t = 0
+  private timer: { fn: () => void; at: number } | null = null
+
+  now(): number {
+    return this.t
+  }
+
+  send(msg: OutMessage): void {
+    this.messages.push(msg)
+  }
+
+  schedule(fn: () => void, ms: number): void {
+    this.timer = { fn, at: this.t + ms }
+  }
+
+  cancel(): void {
+    this.timer = null
+  }
+
+  advance(ms: number): void {
+    this.t += ms
+    const t = this.timer
+    if (t && t.at <= this.t) {
+      this.timer = null
+      t.fn()
+    }
+  }
+
+  markdowns(): Array<Extract<OutMessage, { type: 'markdown' }>> {
+    return this.messages.filter((m): m is Extract<OutMessage, { type: 'markdown' }> => m.type === 'markdown')
+  }
+
+  texts(): string[] {
+    return this.messages.filter((m): m is Extract<OutMessage, { type: 'text' }> => m.type === 'text').map((m) => m.content)
+  }
+
+  lastText(): string {
+    const list = this.texts()
+    return list[list.length - 1] ?? ''
+  }
+}
+
+/** 固定 rng=0：5 人局 → 洗牌结果 [2,3,4,5,1]，卧底坐 2、3 号；词库取 #1（苹果/梨） */
+function setup(n = 5): { ctx: FakeCtx; room: GameRoom } {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('g1', ctx, () => 0)
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  for (let i = 2; i <= n; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
+  room.startByHost('u1', 'm-start')
+  return { ctx, room }
+}
+
+function passAll(room: GameRoom): void {
+  let guard = 0
+  while (room.phase === 'speaking' && !room.freeSpeech && guard < 50) {
+    guard += 1
+    const seat = room.order[room.speakerIdx]
+    assert.ok(seat !== undefined, '发言顺序里应该有下一个玩家')
+    const player = room.bySeat(seat)
+    assert.ok(player)
+    room.pass(player.openid)
+  }
+}
+
+function voteAll(room: GameRoom, targetSeat: number): void {
+  for (const p of room.players.filter((x) => x.alive && !x.idle)) {
+    room.castVote(p.openid, targetSeat)
+  }
+}
+
+test('开局：发身份消息带词组编号、每人一个按钮、卧底数按规则计算', () => {
+  const { ctx, room } = setup(5)
+  assert.equal(room.players.length, 5)
+  assert.equal(room.players.filter((p) => p.isSpy).length, 2)
+  const identity = ctx.markdowns().find((m) => m.buttons && m.buttons.length === 5)
+  assert.ok(identity, '应该有 5 个身份按钮')
+  assert.match(identity.content, /本局词组 #1/)
+  for (const p of room.players) {
+    const btn: Button | undefined = identity.buttons?.find((b) => b!.label === String(p.seat))
+    assert.ok(btn, `${p.seat}号应该有按钮`)
+    assert.deepEqual(btn.allowed, [p.openid], '按钮只允许本人点')
+    assert.equal(btn.visitedLabel, `词:${p.word}`)
+  }
+})
+
+test('顺序发言：全部 /过 后进入投票；投票最高票出局并进入下一轮', () => {
+  const { ctx, room } = setup(5)
+  passAll(room)
+  assert.equal(room.phase, 'voting')
+  const voteMsg = ctx.markdowns().at(-1)
+  assert.ok(voteMsg?.buttons)
+  assert.equal(voteMsg.buttons.length, 5)
+
+  voteAll(room, 2)
+  assert.equal(room.bySeat(2)?.alive, false)
+  assert.equal(room.phase, 'speaking', '还有卧底存活，应进入下一轮')
+  assert.equal(room.round, 2)
+})
+
+test('平票：进入加时且只能投平票者；再加时仍平票则无人出局进入下一轮', () => {
+  const { room } = setup(4)
+  passAll(room)
+  // 2:2 平票
+  room.castVote('u1', 2)
+  room.castVote('u2', 3)
+  room.castVote('u3', 2)
+  room.castVote('u4', 3)
+  assert.equal(room.isOvertime, true)
+  assert.deepEqual(room.tieSeats, [2, 3])
+  assert.equal(room.phase, 'speaking')
+
+  passAll(room)
+  assert.equal(room.phase, 'voting')
+  // 加时只能投 2/3 号；仍然平票
+  room.castVote('u1', 2)
+  room.castVote('u2', 3)
+  room.castVote('u3', 2)
+  room.castVote('u4', 3)
+  assert.equal(room.players.every((p) => p.alive), true, '平票无人出局')
+  assert.equal(room.round, 2)
+  assert.equal(room.isOvertime, false)
+})
+
+test('加时投票拒绝投给非平票玩家', () => {
+  const { ctx, room } = setup(4)
+  passAll(room)
+  room.castVote('u1', 2)
+  room.castVote('u2', 3)
+  room.castVote('u3', 2)
+  room.castVote('u4', 3)
+  passAll(room)
+  room.castVote('u1', 4)
+  assert.match(ctx.lastText(), /加时投票只能投给平票的玩家/)
+  assert.equal(room.votes.size, 0)
+})
+
+test('平民杀光卧底获胜', () => {
+  const { ctx, room } = setup(4)
+  passAll(room)
+  voteAll(room, 2)
+  assert.equal(room.bySeat(2)?.alive, false)
+  passAll(room)
+  voteAll(room, 3)
+  assert.equal(room.phase, 'ended')
+  const summary = ctx.markdowns().at(-1)
+  assert.match(summary?.content ?? '', /平民胜利/)
+  assert.match(summary?.content ?? '', /词组 #1/)
+})
+
+test('自由发言：所有人发言/过完自动进入投票', () => {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('g2', ctx, () => 0)
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  room.settings.speakMode = 'free'
+  for (let i = 2; i <= 5; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
+  room.startByHost('u1', 'm-start')
+  assert.equal(room.phase, 'speaking')
+  for (const p of room.players) room.noteActivity(p.openid)
+  assert.equal(room.phase, 'voting')
+})
+
+test('连续两次超时判挂机，之后发言顺序跳过', () => {
+  const { ctx, room } = setup(5)
+  // 第 1 轮：u1 超时（第一次）
+  ctx.advance(60_000)
+  assert.equal(room.bySeat(1)?.idleStrikes, 1)
+  passAll(room)
+  voteAll(room, 4) // 投掉 4 号平民，游戏继续
+  assert.equal(room.bySeat(4)?.alive, false)
+
+  // 第 2 轮：u1 再次超时 → 挂机
+  ctx.advance(60_000)
+  assert.equal(room.bySeat(1)?.idle, true)
+  assert.equal(room.bySeat(1)?.idleStrikes, 2)
+  assert.match(ctx.lastText(), /挂机/)
+  passAll(room)
+  voteAll(room, 2) // 投掉 2 号卧底，游戏继续
+  assert.equal(room.bySeat(2)?.alive, false)
+
+  // 第 3 轮：发言顺序里不再有 1 号（挂机）和已出局的人
+  assert.deepEqual(room.order, [3, 5])
+})
+
+test('人数不足超时取消；房主可提前开始', () => {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('g3', ctx, () => 0)
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  room.join('u2', '玩家2', 'm2')
+  room.startByHost('u1', 'm-start')
+  assert.match(ctx.lastText(), /至少 4 人/)
+  ctx.advance(120_000)
+  assert.equal(room.phase, 'ended')
+  assert.match(ctx.lastText(), /取消/)
+})
+
+test('配置：只有房主能改，toggle 生效并回显当前配置', () => {
+  const { ctx, room } = setupUnstarted()
+  room.toggleConfig('u2', 'vote', 'ev1')
+  assert.match(ctx.lastText(), /只有房主/)
+
+  room.toggleConfig('u1', 'vote', 'ev2')
+  assert.equal(room.settings.voteMode, 'hidden')
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /房主已调整「票型」为 \*\*隐藏\*\*/)
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /隐藏票型 \/ 顺序发言 \/ 卧底自动/)
+
+  room.toggleConfig('u1', 'spy', 'ev3')
+  assert.equal(room.settings.spyCount, 2)
+  room.toggleConfig('u1', 'spy', 'ev4')
+  assert.equal(room.settings.spyCount, 3)
+})
+
+function setupUnstarted(): { ctx: FakeCtx; room: GameRoom } {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('g4', ctx, () => 0)
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  room.join('u2', '玩家2', 'm2')
+  return { ctx, room }
+}
