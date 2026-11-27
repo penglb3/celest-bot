@@ -7,7 +7,7 @@
 
 | 能力 | 实测结果 | 对实现的影响 |
 | --- | --- | --- |
-| 群消息推送 | 机器人开了「接收所有消息」，**所有**群消息走 `GROUP_MESSAGE_CREATE`，不是 `GROUP_AT_MESSAGE_CREATE` | 要自己从 content 里的 `<@openid>` 判断是否 @ 了机器人 |
+| 群消息推送 | 本群开了「接收所有消息」（**按群配置**），**所有**群消息走 `GROUP_MESSAGE_CREATE`；没开的群只收 `GROUP_AT_MESSAGE_CREATE` | 两种事件都要处理；全量群里要自己从 content 里的 `<@openid>` 判断是否 @ 了机器人 |
 | 按钮消息 | **只能挂在 markdown 消息上**；纯文本 + `keyboard` 发送成功但客户端不渲染 | 所有带按钮的消息一律 `msg_type=2` |
 | 按钮布局 | 10 个按钮 / 2 行 5 列正常 | 10 人局一屏放得下 |
 | 按钮权限 | `permission.type=0` + `specify_user_ids` 生效；无权限者点击直接提示「无权限操作」 | 身份/投票按钮可以精确到人 |

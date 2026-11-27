@@ -33,6 +33,7 @@ export class UndercoverService {
   private readonly replyCount = new Map<string, number>()
   private readonly lastMsgId = new Map<string, string>()
   private readonly names = new Map<string, Map<string, string>>()
+  private readonly groupModes = new Map<string, 'full' | 'at'>()
   private readonly memberNameCache = new Map<string, string>()
   private botOpenid = process.env.CELEST_BOT_OPENID ?? ''
   private readonly allowedGroups = new Set(
