@@ -78,9 +78,9 @@ test('开局：发身份消息带词组编号、每人一个按钮、卧底数�
   const { ctx, room } = setup(5)
   assert.equal(room.players.length, 5)
   assert.equal(room.players.filter((p) => p.isSpy).length, 2)
-  const identity = ctx.markdowns().find((m) => m.buttons && m.buttons.length === 5)
-  assert.ok(identity, '应该有 5 个身份按钮')
-  assert.match(identity.content, /本局词组 #1/)
+  const identity = ctx.markdowns().find((m) => m.content.includes('本局词组'))
+  assert.ok(identity, '应该有发身份消息')
+  assert.equal(identity.buttons?.length, 5, '5 人局应有 5 个身份按钮')
   for (const p of room.players) {
     const btn: Button | undefined = identity.buttons?.find((b) => b!.label === String(p.seat))
     assert.ok(btn, `${p.seat}号应该有按钮`)
@@ -141,7 +141,7 @@ test('加时投票拒绝投给非平票玩家', () => {
 })
 
 test('平民杀光卧底获胜', () => {
-  const { ctx, room } = setup(4)
+  const { ctx, room } = setup(5)
   passAll(room)
   voteAll(room, 2)
   assert.equal(room.bySeat(2)?.alive, false)
@@ -268,4 +268,63 @@ test('开局前强制结束不公布身份', () => {
   const content = ctx.messages.at(-1)?.type === 'text' ? ctx.messages.at(-1)?.content : ''
   assert.match(String(content), /游戏还没开始/)
   assert.equal(ctx.markdowns().some((m) => m.content.includes('词：')), false)
+})
+
+
+test('卧底人数按流程图规则：4 人 1 个、公开 5-7 人 2 个、公开 8-10 人 3 个、隐藏 8-10 人 2 个', () => {
+  const count = (n: number, hidden: boolean): number => {
+    const ctx = new FakeCtx()
+    const room = new GameRoom('gx', ctx, () => 0)
+    room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+    if (hidden) room.toggleConfig('u1', 'vote', 'ev')
+    for (let i = 2; i <= n; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
+    room.startByHost('u1', 'm-start')
+    return room.players.filter((p) => p.isSpy).length
+  }
+  assert.equal(count(4, false), 1)
+  assert.equal(count(5, false), 2)
+  assert.equal(count(7, false), 2)
+  assert.equal(count(8, false), 3)
+  assert.equal(count(10, false), 3)
+  assert.equal(count(4, true), 1)
+  assert.equal(count(8, true), 2)
+  assert.equal(count(10, true), 2)
+})
+
+test('主题选择：随机/指定，指定后发身份消息带主题', () => {
+  const { ctx, room } = setupUnstarted()
+  room.toggleConfig('u1', 'theme', 'ev1')
+  const picker = ctx.markdowns().at(-1)
+  assert.equal(picker?.buttons?.length, 6)
+  assert.ok(picker?.buttons?.some((b) => b.data === 'theme:random'))
+
+  room.setTheme('u1', 'food', 'ev2')
+  assert.equal(room.settings.theme, 'food')
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /吃喝/)
+
+  room.setTheme('u1', 'random', 'ev3')
+  assert.equal(room.settings.theme, null)
+
+  room.setTheme('u1', 'food', 'ev4')
+  for (let i = 3; i <= 4; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
+  room.startByHost('u1', 'm-start')
+  const identity = ctx.markdowns().find((m) => m.content.includes('本局词组'))
+  assert.match(identity?.content ?? '', /主题：吃喝/)
+  assert.equal(room.pair?.theme, 'food')
+})
+
+test('发言记录：开启后按条记录，结算时清空', () => {
+  const { room } = setup(4)
+  room.recordSpeech('u1', '这句不该被记录')
+  assert.equal(room.getHistory(1)?.items.length, 0, '默认关闭')
+
+  room.settings.recordHistory = true
+  room.recordSpeech('u1', '我觉得 2 号有问题')
+  room.recordSpeech('u1', '先投 2 号')
+  room.recordSpeech('u2', '1 号在带节奏')
+  assert.equal(room.getHistory(1)?.items.length, 2)
+  assert.equal(room.getHistory(2)?.items.length, 1)
+
+  room.forceEnd('u1', 'm-end')
+  assert.equal(room.getHistory(1)?.items.length, 0, '结算后立刻清空')
 })

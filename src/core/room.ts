@@ -2,7 +2,7 @@
  * 谁是卧底的纯状态机：不碰网络、不读真实时钟，所有 I/O 通过 RoomCtx 注入。
  * 这样单测可以用假时钟 + 收集消息，把平票/加时/挂机/胜负这些分支都跑一遍。
  */
-import { pickPair, type WordPair } from './words.ts'
+import { pickPair, themeName, THEMES, type WordPair } from './words.ts'
 
 export type VoteMode = 'public' | 'hidden'
 export type SpeakMode = 'sequential' | 'free'
@@ -11,6 +11,10 @@ export type Phase = 'joining' | 'speaking' | 'voting' | 'ended'
 export interface Settings {
   voteMode: VoteMode
   speakMode: SpeakMode
+  /** null = 随机主题 */
+  theme: string | null
+  /** 是否记录发言历史（默认关，房主可在配置阶段打开） */
+  recordHistory: boolean
 }
 
 export interface Player {
@@ -25,6 +29,12 @@ export interface Player {
   idle: boolean
   spoke: boolean
   passed: boolean
+  history: SpeechRecord[]
+}
+
+export interface SpeechRecord {
+  round: number
+  text: string
 }
 
 export interface Button {
@@ -63,7 +73,7 @@ const AT = (openid: string): string => `<qqbot-at-user id="${openid}" />`
 export class GameRoom {
   readonly groupOpenid: string
   hostOpenid = ''
-  settings: Settings = { voteMode: 'public', speakMode: 'sequential' }
+  settings: Settings = { voteMode: 'public', speakMode: 'sequential', theme: null, recordHistory: false }
   phase: Phase = 'joining'
   players: Player[] = []
   round = 0
@@ -149,6 +159,10 @@ export class GameRoom {
       this.hint(byOpenid, '开局后不能再改配置了。', { eventId })
       return
     }
+    if (key === 'theme') {
+      this.sendThemePicker(eventId)
+      return
+    }
     let label = ''
     let value = ''
     if (key === 'vote') {
@@ -159,6 +173,10 @@ export class GameRoom {
       this.settings.speakMode = this.settings.speakMode === 'sequential' ? 'free' : 'sequential'
       label = '发言'
       value = this.settings.speakMode === 'sequential' ? '顺序' : '自由'
+    } else if (key === 'record') {
+      this.settings.recordHistory = !this.settings.recordHistory
+      label = '发言记录'
+      value = this.settings.recordHistory ? '开启' : '关闭'
     } else {
       return
     }
@@ -166,6 +184,50 @@ export class GameRoom {
       type: 'markdown',
       eventId,
       content: `房主已调整「${label}」为 **${value}**\n\n当前配置：${this.settingsSummary()}`,
+    })
+  }
+
+  /** 主题选择器：随机 + 全部主题 */
+  private sendThemePicker(eventId?: string): void {
+    const buttons: Button[] = [
+      { id: 'theme_random', label: '随机', data: 'theme:random', allowed: [this.hostOpenid], style: 1, rowBreak: true },
+      ...THEMES.map((t, i) => ({
+        id: `theme_${t.id}`,
+        label: t.name,
+        data: `theme:${t.id}`,
+        allowed: [this.hostOpenid],
+        style: 1,
+        rowBreak: i === 0,
+      })),
+    ]
+    this.ctx.send({
+      type: 'markdown',
+      eventId,
+      content: `当前主题：**${themeName(this.settings.theme) ?? '随机'}**，点一个切换（房主专属）：`,
+      buttons,
+    })
+  }
+
+  setTheme(byOpenid: string, theme: string, eventId?: string): void {
+    if (byOpenid !== this.hostOpenid) {
+      this.hint(byOpenid, '只有房主能改主题。', { eventId })
+      return
+    }
+    if (this.phase !== 'joining') {
+      this.hint(byOpenid, '开局后不能再改主题了。', { eventId })
+      return
+    }
+    if (theme === 'random') {
+      this.settings.theme = null
+    } else if (THEMES.some((t) => t.id === theme)) {
+      this.settings.theme = theme
+    } else {
+      return
+    }
+    this.ctx.send({
+      type: 'markdown',
+      eventId,
+      content: `房主已调整「主题」为 **${themeName(this.settings.theme) ?? '随机'}**\n\n当前配置：${this.settingsSummary()}`,
     })
   }
 
@@ -199,7 +261,7 @@ export class GameRoom {
 
   private startGame(): void {
     this.ctx.cancel()
-    this.pair = pickPair(this.recentPairIds, this.rng)
+    this.pair = pickPair({ theme: this.settings.theme, avoid: this.recentPairIds, rng: this.rng })
     this.recentPairIds = [...this.recentPairIds.slice(-4), this.pair.id]
 
     const spyCount = this.resolveSpyCount()
@@ -230,7 +292,7 @@ export class GameRoom {
       type: 'markdown',
       content: [
         `## 本局词组 #${pair.id}`,
-        `${this.players.length} 人局 · **卧底 ${spyCount} 人**`,
+        `${this.players.length} 人局 · **卧底 ${spyCount} 人**${this.settings.theme ? ` · 主题：${themeName(this.settings.theme) ?? this.settings.theme}` : ''}`,
         '',
         ...this.players.map((p) => `${p.seat}号：${AT(p.openid)}`),
         '',
@@ -537,6 +599,7 @@ export class GameRoom {
   private finish(title: string): void {
     this.phase = 'ended'
     this.ctx.cancel()
+    this.clearHistories()
     const pair = this.pair
     this.ctx.send({
       type: 'markdown',
@@ -607,7 +670,25 @@ export class GameRoom {
   cancelGame(reason: string): void {
     this.phase = 'ended'
     this.ctx.cancel()
+    this.clearHistories()
     this.ctx.send({ type: 'text', content: reason })
+  }
+
+  /** 记录一条玩家发言（只在开启记录、且游戏进行中生效） */
+  recordSpeech(openid: string, text: string): void {
+    if (!this.settings.recordHistory) return
+    if (this.phase !== 'speaking' && this.phase !== 'voting') return
+    const player = this.byOpenid(openid)
+    if (!player || !player.alive) return
+    const clean = text.trim()
+    if (!clean) return
+    player.history.push({ round: this.round, text: clean.slice(0, 300) })
+    if (player.history.length > 100) player.history.shift()
+  }
+
+  getHistory(seat: number): { player: Player; items: SpeechRecord[] } | undefined {
+    const player = this.bySeat(seat)
+    return player ? { player, items: player.history } : undefined
   }
 
   // ---------------------------------------------------------------- 工具
@@ -624,7 +705,12 @@ export class GameRoom {
       idle: false,
       spoke: false,
       passed: false,
+      history: [],
     }
+  }
+
+  private clearHistories(): void {
+    for (const p of this.players) p.history = []
   }
 
   private strikeIdle(player: Player, reason: string): void {
@@ -641,17 +727,26 @@ export class GameRoom {
   }
 
   /** 卧底人数只按规则自动：公开票型 5-7 人 2 个、8-10 人 3 个；隐藏票型 8-10 人 2 个 */
+  /**
+   * 卧底人数（与流程图一致）：
+   *   公开票型：5-7 人 2 个，8-10 人 3 个；4 人 1 个
+   *   隐藏票型：8-10 人 2 个；4-7 人 1 个
+   */
   private resolveSpyCount(): number {
     const n = this.players.length
     const isPublic = this.settings.voteMode === 'public'
-    const spyCount = 1 + +!!(n >= 5 && isPublic) + +!!(n >= 8)
-    return spyCount
+    let count = 1
+    if (isPublic && n >= 5) count += 1
+    if (n >= 8) count += 1
+    return count
   }
 
   private settingsSummary(): string {
     const vote = this.settings.voteMode === 'public' ? '公开票型' : '隐藏票型'
     const speak = this.settings.speakMode === 'sequential' ? '顺序发言' : '自由发言'
-    return `${vote} / ${speak}（卧底人数按人数自动）`
+    const theme = themeName(this.settings.theme) ?? '随机'
+    const record = this.settings.recordHistory ? '开' : '关'
+    return `${vote} / ${speak} / 主题：${theme} / 记录：${record}（卧底人数按人数自动）`
   }
 
   private lobbyButtons(): Button[] {
@@ -660,6 +755,8 @@ export class GameRoom {
       // 配置按钮不要 visited_label：带 visited 状态的按钮点过一次后可能就点不动了，需要能来回切
       { id: 'cfg_vote', label: '票型', data: 'cfg:vote', allowed: [this.hostOpenid], style: 1, rowBreak: true },
       { id: 'cfg_speak', label: '发言', data: 'cfg:speak', allowed: [this.hostOpenid], style: 1 },
+      { id: 'cfg_theme', label: '主题', data: 'cfg:theme', allowed: [this.hostOpenid], style: 1 },
+      { id: 'cfg_record', label: '记录', data: 'cfg:record', allowed: [this.hostOpenid], style: 1 },
     ]
   }
 

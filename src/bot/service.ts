@@ -19,7 +19,7 @@ export interface ServiceOptions {
   log?: (line: string) => void
 }
 
-const COMMANDS = ['谁是卧底', '加入', '退出', '开始', '结束', '过', '帮助'] as const
+const COMMANDS = ['谁是卧底', '加入', '退出', '开始', '结束', '过', '帮助', '发言记录'] as const
 
 /** 把网关事件翻译成房间动作，并把房间要发的东西按顺序发到群里 */
 export class UndercoverService {
@@ -91,7 +91,10 @@ export class UndercoverService {
 
     if (room) {
       const player = room.byOpenid(openid)
-      if (player) room.noteActivity(openid)
+      if (player) {
+        room.recordSpeech(openid, rest)
+        room.noteActivity(openid)
+      }
     }
     this.cleanupIfEnded(group)
   }
@@ -102,10 +105,13 @@ export class UndercoverService {
         type: 'text',
         replyTo: msgId,
         content: [
-          '/谁是卧底 —— 开一局（你成为房主）',
+          '/谁是卧底 —— 开一局（你成为房主；已有房间时视同加入）',
           '/加入 —— 加入当前房间',
+          '/退出 —— 加入阶段退出（房主退出会转让）',
           '/开始 —— 房主提前开始（4 人起）',
-          '/过 —— 发言阶段表示说完了',
+          '/过 —— 发言阶段表示说完了（自由发言也必须过）',
+          '/发言记录 3 —— 查看 3 号本局发言（房主需开启「记录」）',
+          '/结束 —— 房主强制结束',
           '配置与投票都用消息里的按钮。',
         ].join('\n'),
       }))
@@ -115,7 +121,9 @@ export class UndercoverService {
     if (command.startsWith('谁是卧底')) {
       const existing = this.rooms.get(group)
       if (existing && existing.phase !== 'ended') {
-        this.enqueue(group, () => this.deliver(group, { type: 'text', replyTo: msgId, content: '本群已经有一局在进行中，先打完这局。' }))
+        // 已有房间时，再发 /谁是卧底 视同 /加入（两人同时开局时省一步）
+        existing.join(openid, nickname, msgId)
+        this.log(`已有房间，${nickname} 的 /谁是卧底 转为加入`)
         return
       }
       const room = new GameRoom(group, this.makeCtx(group))
@@ -127,6 +135,32 @@ export class UndercoverService {
     const room = this.rooms.get(group)
     if (!room) {
       this.enqueue(group, () => this.deliver(group, { type: 'text', replyTo: msgId, content: '当前没有进行中的游戏，发 /谁是卧底 开一局。' }))
+      return
+    }
+
+    if (command.startsWith('发言记录')) {
+      const seat = Number(command.replace(/^发言记录\s*/, ''))
+      if (!Number.isInteger(seat) || seat <= 0) {
+        this.hintTo(group, openid, '用法：@机器人 /发言记录 3（查看 3 号的发言）', msgId)
+        return
+      }
+      if (!room.settings.recordHistory) {
+        this.hintTo(group, openid, '本局没有开启发言记录，房主可在开局前点「记录」按钮开启。', msgId)
+        return
+      }
+      const data = room.getHistory(seat)
+      if (!data) {
+        this.hintTo(group, openid, `没有 ${seat} 号这名玩家。`, msgId)
+        return
+      }
+      const body = data.items.length === 0
+        ? `${seat}号 ${data.player.nickname} 还没有发言记录。`
+        : data.items.map((h) => `第${h.round}轮：${h.text}`).join('\n')
+      this.enqueue(group, () => this.deliver(group, {
+        type: 'markdown',
+        replyTo: msgId,
+        content: `**${seat}号 ${data.player.nickname} 的发言（共 ${data.items.length} 条）**\n\n${body}`,
+      }))
       return
     }
 
@@ -163,6 +197,8 @@ export class UndercoverService {
     this.log(`按钮 ${buttonData}（${mask(openid)}）`)
     if (buttonData === 'join') {
       void this.joinByButton(group, openid, rootEventId)
+    } else if (buttonData.startsWith('theme:')) {
+      room.setTheme(openid, buttonData.slice(6), rootEventId)
     } else if (buttonData.startsWith('cfg:')) {
       room.toggleConfig(openid, buttonData.slice(4), rootEventId)
     } else if (buttonData.startsWith('vote:')) {
@@ -261,6 +297,14 @@ export class UndercoverService {
       if (name) this.memberNameCache.set(cacheKey, name)
     }
     room.join(openid, name ?? `玩家${openid.slice(-4)}`, undefined, eventId)
+  }
+
+  private hintTo(group: string, openid: string, content: string, replyTo?: string): void {
+    this.enqueue(group, () => this.deliver(group, {
+      type: 'markdown',
+      replyTo,
+      content: `<qqbot-at-user id="${openid}" /> ${content}`,
+    }))
   }
 
   private allowed(group: string): boolean {
