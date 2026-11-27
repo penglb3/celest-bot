@@ -352,6 +352,10 @@ test('玩家发言后昵称从占位名更正为真实昵称', () => {
 
 test('未 @ 的「过」发确认按钮，点确认后进入下一位', () => {
   const { ctx, room } = setup(4)
+  const before = ctx.messages.length
+  room.promptPass('u2', 'm0')
+  assert.equal(ctx.messages.length, before, '顺序发言时非当前发言者说「过」不应有反应')
+
   room.promptPass('u1', 'm1')
   const prompt = ctx.markdowns().at(-1)
   assert.match(prompt?.content ?? '', /请确认完成发言/)
@@ -391,4 +395,29 @@ test('发言记录带阶段，表情包替换成占位文本', () => {
   passAll(room)
   room.recordSpeech('u1', '投票期间说的')
   assert.equal(room.getHistory(1)?.items.at(-1)?.phase, '投票')
+})
+
+
+test('公开票型结算：按人分行的投票明细 + 分隔线', () => {
+  const { ctx, room } = setup(5)
+  passAll(room)
+  room.castVote('u1', 2)
+  room.castVote('u2', 2)
+  room.castVote('u3', 2)
+  room.castVote('u4', 3)
+  room.castVote('u5', 3)
+  const msg = ctx.markdowns().find((m) => m.content.includes('投票明细：'))
+  assert.ok(msg)
+  assert.match(msg.content, /2号 得3票 <-- 1号，2号，3号。/)
+  assert.match(msg.content, /3号 得2票 <-- 4号，5号。/)
+  assert.match(msg.content, /----------/)
+  assert.match(msg.content, /2号 .* 得 3 票，出局。/)
+})
+
+test('加入时昵称是占位名会提示发言后替换', () => {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('g6', ctx, () => 0)
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  room.join('u2', '玩家0BDB', 'm2')
+  assert.match(ctx.lastText(), /发言后自动替换为真实昵称/)
 })

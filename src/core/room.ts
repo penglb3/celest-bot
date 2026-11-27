@@ -143,11 +143,12 @@ export class GameRoom {
     }
     const player = this.makePlayer({ openid, nickname }, this.players.length + 1)
     this.players.push(player)
+    const placeholder = /^玩家[0-9A-Za-z]{4}$/.test(player.nickname) ? '（发言后自动替换为真实昵称）' : ''
     this.ctx.send({
       type: 'text',
       replyTo,
       eventId,
-      content: `${player.seat}号 ${player.nickname} 加入，当前 ${this.players.length} 人。`,
+      content: `${player.seat}号 ${player.nickname} 加入${placeholder}，当前 ${this.players.length} 人。`,
     })
     if (this.players.length >= MAX_PLAYERS) {
       this.startGame()
@@ -377,7 +378,8 @@ export class GameRoom {
   promptPass(openid: string, replyTo?: string): void {
     if (this.phase !== 'speaking') return
     const player = this.byOpenid(openid)
-    if (!player || !player.alive) return
+    if (!player || !player.alive || player.idle) return
+    if (!this.freeSpeech && this.order[this.speakerIdx] !== player.seat) return
     this.ctx.send({
       type: 'markdown',
       replyTo,
@@ -539,24 +541,27 @@ export class GameRoom {
     this.ctx.cancel()
     const head: string[] = []
     if (this.settings.voteMode === 'public' && this.votes.size > 0) {
-      head.push(`投票明细：${[...this.votes.entries()]
-        .sort((a, b) => a[0] - b[0])
-        .map(([voter, target]) => `${voter}号→${target}号`)
-        .join('，')}`)
+      const lines = [...this.tally().entries()]
+        .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+        .map(([seat, n]) => {
+          const voters = [...this.votes.entries()].filter(([, target]) => target === seat).map(([voter]) => `${voter}号`)
+          return `${seat}号 得${n}票 <-- ${voters.join('，')}。`
+        })
+      head.push(['投票明细：', ...lines].join('\n'))
     }
     if (abstainers.length > 0) {
-      head.push(`弃票：${abstainers.map((p) => `${p.seat}号 ${p.nickname}`).join('、')}`)
+      head.push(`弃票：${abstainers.map((p) => `${p.seat}号`).join('、')}。`)
     }
     const justIdle = abstainers.filter((p) => p.idle)
     if (justIdle.length > 0) {
-      head.push(`已判挂机：${justIdle.map((p) => `${p.seat}号`).join('、')}（后续跳过发言与投票）`)
+      head.push(`判定挂机：${justIdle.map((p) => `${p.seat}号`).join('、')}。后续跳过发言与投票直至有操作。`)
     }
 
+    const compose = (tail: string): string =>
+      head.length > 0 ? `${head.join('\n\n')}\n\n----------\n\n${tail}` : tail
+
     if (this.votes.size === 0) {
-      this.ctx.send({
-        type: 'markdown',
-        content: [...head, '这轮没有人投票，进入下一轮。'].join('\n\n'),
-      })
+      this.ctx.send({ type: 'markdown', content: compose('这轮没有人投票，进入下一轮。') })
       this.nextRound()
       return
     }
@@ -572,7 +577,7 @@ export class GameRoom {
       dead.alive = false
       this.ctx.send({
         type: 'markdown',
-        content: [...head, `**${dead.seat}号 ${AT(dead.openid)} 得 ${max} 票，出局。**`].join('\n\n'),
+        content: compose(`**${dead.seat}号 ${AT(dead.openid)} 得 ${max} 票，出局。**`),
       })
       this.isOvertime = false
       this.tieSeats = []
@@ -583,7 +588,7 @@ export class GameRoom {
     if (this.isOvertime) {
       this.ctx.send({
         type: 'markdown',
-        content: [...head, `再次平票（${top.join('、')}号），本轮无人出局，直接进入下一轮。`].join('\n\n'),
+        content: compose(`再次平票（${top.join('、')}号），本轮无人出局，直接进入下一轮。`),
       })
       this.isOvertime = false
       this.tieSeats = []
@@ -595,7 +600,7 @@ export class GameRoom {
     this.tieSeats = top
     this.ctx.send({
       type: 'markdown',
-      content: [...head, `平票（${top.join('、')}号），进入加时：仅这几位再发言一轮，然后重投。`].join('\n\n'),
+      content: compose(`平票（${top.join('、')}号），进入加时：仅这几位再发言一轮，然后重投。`),
     })
     this.beginSpeak(top, false)
   }
