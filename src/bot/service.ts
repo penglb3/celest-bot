@@ -40,6 +40,7 @@ export class UndercoverService {
     (process.env.CELEST_GROUPS ?? '').split(/[\s,;]+/).filter(Boolean),
   )
   private seqCounter = 1
+  private activeSends = 0
 
   constructor(api: QQApi, options: ServiceOptions = {}) {
     this.api = api
@@ -293,8 +294,12 @@ export class UndercoverService {
         return
       }
       this.log(`被动回复失败（${r.errors.join('; ')}），改主动消息`)
+    } else if (anchor) {
+      this.log(`同一个 msg_id 已回复 ${used} 次，被动额度用尽，改主动消息`)
     }
 
+    this.activeSends += 1
+    this.log(`发送主动消息 #${this.activeSends}（群 ${mask(group)}）`)
     const r = await this.api.sendGroup(group, { ...body, msg_seq: this.nextSeq() })
     if (!r.ok) this.log(`主动消息发送失败：${r.errors.join('; ')}`)
   }
