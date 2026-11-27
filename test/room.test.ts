@@ -348,3 +348,47 @@ test('玩家发言后昵称从占位名更正为真实昵称', () => {
   room.rename('u2', '星河')
   assert.equal(room.bySeat(2)?.nickname, '星河')
 })
+
+
+test('未 @ 的「过」发确认按钮，点确认后进入下一位', () => {
+  const { ctx, room } = setup(4)
+  room.promptPass('u1', 'm1')
+  const prompt = ctx.markdowns().at(-1)
+  assert.match(prompt?.content ?? '', /请确认完成发言/)
+  const btn = prompt?.buttons?.[0]
+  assert.equal(btn?.data, 'pass')
+  assert.deepEqual(btn?.allowed, ['u1'])
+
+  room.confirmPass('u1', 'ev')
+  assert.equal(room.speakerIdx, 1)
+})
+
+test('投票超时的弃票合并进结算消息，不单独提醒', () => {
+  const { ctx, room } = setup(4)
+  passAll(room)
+  const before = ctx.messages.length
+  ctx.advance(60_000)
+
+  const added = ctx.messages.slice(before)
+  const texts = added.filter((m) => m.type === 'text').map((m) => m.content)
+  assert.equal(texts.some((t) => t.includes('视为弃票')), false, '不应单独发弃票提示')
+  const settle = ctx.markdowns().find((m) => m.content.includes('弃票：'))
+  assert.ok(settle, '结算消息里应有弃票')
+  assert.match(settle.content, /弃票：1号/)
+  assert.match(settle.content, /这轮没有人投票/)
+})
+
+test('发言记录带阶段，表情包替换成占位文本', () => {
+  const { room } = setup(5)
+  room.settings.recordHistory = true
+  room.recordSpeech('u1', '我先说一句')
+  room.recordSpeech('u1', '<faceType=6,faceId="0",ext="eyJ0ZXh0IjoiIn0=">')
+  assert.deepEqual(room.getHistory(1)?.items.map((h) => `${h.phase}|${h.text}`), [
+    '发言|我先说一句',
+    '发言|[动画表情]',
+  ])
+
+  passAll(room)
+  room.recordSpeech('u1', '投票期间说的')
+  assert.equal(room.getHistory(1)?.items.at(-1)?.phase, '投票')
+})

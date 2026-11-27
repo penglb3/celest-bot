@@ -98,6 +98,9 @@ export class UndercoverService {
         if (nickname) room.rename(openid, nickname)
         room.recordSpeech(openid, rest)
         room.noteActivity(openid)
+        if (room.phase === 'speaking' && !atBot && rest.trim() === '过') {
+          room.promptPass(openid, msgId)
+        }
       }
     }
     this.cleanupIfEnded(group)
@@ -161,7 +164,7 @@ export class UndercoverService {
       }
       const body = data.items.length === 0
         ? `${seat}号 ${data.player.nickname} 还没有发言记录。`
-        : data.items.map((h) => `第${h.round}轮：${h.text}`).join('\n')
+        : data.items.map((h) => `第${h.round}轮 ${h.phase}：${h.text}`).join('\n')
       this.enqueue(group, () => this.deliver(group, {
         type: 'markdown',
         replyTo: msgId,
@@ -232,7 +235,13 @@ export class UndercoverService {
       schedule: (fn: () => void, ms: number) => {
         const prev = this.timers.get(group)
         if (prev) clearTimeout(prev)
-        this.timers.set(group, setTimeout(fn, ms))
+        this.timers.set(group, setTimeout(() => {
+          try {
+            fn()
+          } finally {
+            this.cleanupIfEnded(group)
+          }
+        }, ms))
       },
       cancel: () => {
         const prev = this.timers.get(group)

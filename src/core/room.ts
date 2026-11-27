@@ -35,6 +35,8 @@ export interface Player {
 
 export interface SpeechRecord {
   round: number
+  /** 发言 / 自由发言 / 加时发言 / 投票 / 加时投票 */
+  phase: string
   text: string
 }
 
@@ -371,12 +373,29 @@ export class GameRoom {
     }
   }
 
+  /** 用户说了「过」但没 @ 机器人：发一条带确认按钮的提醒（避免大家漏 @ 白等 60 秒） */
+  promptPass(openid: string, replyTo?: string): void {
+    if (this.phase !== 'speaking') return
+    const player = this.byOpenid(openid)
+    if (!player || !player.alive) return
+    this.ctx.send({
+      type: 'markdown',
+      replyTo,
+      content: `${AT(openid)} 请确认完成发言（发送 "@机器人 过" 可免确认）`,
+      buttons: [{ id: 'pass_confirm', label: '确认过', data: 'pass', allowed: [openid], visitedLabel: '已确认', style: 1 }],
+    })
+  }
+
+  confirmPass(openid: string, eventId?: string): void {
+    this.pass(openid, undefined, eventId)
+  }
+
   /** 用户 @机器人 /过 */
-  pass(openid: string, replyTo?: string): void {
+  pass(openid: string, replyTo?: string, eventId?: string): void {
     const player = this.byOpenid(openid)
     if (!player || !player.alive) return
     if (this.phase !== 'speaking') {
-      this.hint(openid, '现在不是发言阶段。', { replyTo })
+      this.hint(openid, '现在不是发言阶段。', { replyTo, eventId })
       return
     }
     if (this.freeSpeech) {
@@ -386,7 +405,7 @@ export class GameRoom {
     }
     const current = this.order[this.speakerIdx]
     if (current !== player.seat) {
-      this.hint(openid, `还没轮到你，现在是 ${current ?? '?'}号。`, { replyTo })
+      this.hint(openid, `还没轮到你，现在是 ${current ?? '?'}号。`, { replyTo, eventId })
       return
     }
     this.advanceSpeaker()
@@ -500,12 +519,14 @@ export class GameRoom {
 
   private onVoteTimeout(): void {
     if (this.phase !== 'voting') return
+    const abstainers: Player[] = []
     for (const p of this.players) {
       if (p.alive && !p.idle && !this.votes.has(p.seat)) {
-        this.strikeIdle(p, `${p.seat}号 ${p.nickname} 未投票，视为弃票`)
+        abstainers.push(p)
+        this.strikeIdle(p, '', true)
       }
     }
-    this.settle()
+    this.settle(abstainers)
   }
 
   private tally(): Map<number, number> {
@@ -514,19 +535,31 @@ export class GameRoom {
     return counts
   }
 
-  private settle(): void {
+  private settle(abstainers: Player[] = []): void {
     this.ctx.cancel()
+    const head: string[] = []
+    if (this.settings.voteMode === 'public' && this.votes.size > 0) {
+      head.push(`投票明细：${[...this.votes.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([voter, target]) => `${voter}号→${target}号`)
+        .join('，')}`)
+    }
+    if (abstainers.length > 0) {
+      head.push(`弃票：${abstainers.map((p) => `${p.seat}号 ${p.nickname}`).join('、')}`)
+    }
+    const justIdle = abstainers.filter((p) => p.idle)
+    if (justIdle.length > 0) {
+      head.push(`已判挂机：${justIdle.map((p) => `${p.seat}号`).join('、')}（后续跳过发言与投票）`)
+    }
+
     if (this.votes.size === 0) {
-      this.ctx.send({ type: 'text', content: '这轮没有人投票，进入下一轮。' })
+      this.ctx.send({
+        type: 'markdown',
+        content: [...head, '这轮没有人投票，进入下一轮。'].join('\n\n'),
+      })
       this.nextRound()
       return
     }
-    const detail = this.settings.voteMode === 'public'
-      ? [...this.votes.entries()]
-        .sort((a, b) => a[0] - b[0])
-        .map(([voter, target]) => `${voter}号→${target}号`)
-        .join('，')
-      : ''
     const counts = this.tally()
     const max = Math.max(...counts.values())
     const top = [...counts.entries()].filter(([, n]) => n === max).map(([seat]) => seat).sort((a, b) => a - b)
@@ -539,10 +572,7 @@ export class GameRoom {
       dead.alive = false
       this.ctx.send({
         type: 'markdown',
-        content: [
-          detail ? `投票明细：${detail}` : '',
-          `**${dead.seat}号 ${AT(dead.openid)} 得 ${max} 票，出局。**`,
-        ].filter(Boolean).join('\n\n'),
+        content: [...head, `**${dead.seat}号 ${AT(dead.openid)} 得 ${max} 票，出局。**`].join('\n\n'),
       })
       this.isOvertime = false
       this.tieSeats = []
@@ -553,10 +583,7 @@ export class GameRoom {
     if (this.isOvertime) {
       this.ctx.send({
         type: 'markdown',
-        content: [
-          detail ? `投票明细：${detail}` : '',
-          `再次平票（${top.join('、')}号），本轮无人出局，直接进入下一轮。`,
-        ].filter(Boolean).join('\n\n'),
+        content: [...head, `再次平票（${top.join('、')}号），本轮无人出局，直接进入下一轮。`].join('\n\n'),
       })
       this.isOvertime = false
       this.tieSeats = []
@@ -568,10 +595,7 @@ export class GameRoom {
     this.tieSeats = top
     this.ctx.send({
       type: 'markdown',
-      content: [
-        detail ? `投票明细：${detail}` : '',
-        `平票（${top.join('、')}号），进入加时：仅这几位再发言一轮，然后重投。`,
-      ].filter(Boolean).join('\n\n'),
+      content: [...head, `平票（${top.join('、')}号），进入加时：仅这几位再发言一轮，然后重投。`].join('\n\n'),
     })
     this.beginSpeak(top, false)
   }
@@ -690,10 +714,19 @@ export class GameRoom {
     if (this.phase !== 'speaking' && this.phase !== 'voting') return
     const player = this.byOpenid(openid)
     if (!player || !player.alive) return
-    const clean = text.trim()
+    const clean = normalizeSpeech(text)
     if (!clean) return
-    player.history.push({ round: this.round, text: clean.slice(0, 300) })
+    player.history.push({ round: this.round, phase: this.currentPhaseLabel(), text: clean.slice(0, 300) })
     if (player.history.length > 100) player.history.shift()
+  }
+
+  private currentPhaseLabel(): string {
+    if (this.phase === 'voting') return this.isOvertime ? '加时投票' : '投票'
+    if (this.phase === 'speaking') {
+      if (this.isOvertime) return '加时发言'
+      return this.freeSpeech ? '自由发言' : '发言'
+    }
+    return '其他'
   }
 
   getHistory(seat: number): { player: Player; items: SpeechRecord[] } | undefined {
@@ -723,8 +756,12 @@ export class GameRoom {
     for (const p of this.players) p.history = []
   }
 
-  private strikeIdle(player: Player, reason: string): void {
+  private strikeIdle(player: Player, reason: string, silent = false): void {
     player.idleStrikes += 1
+    if (silent) {
+      if (player.idleStrikes >= 2) player.idle = true
+      return
+    }
     if (player.idleStrikes >= 2 && !player.idle) {
       player.idle = true
       this.ctx.send({
@@ -791,6 +828,13 @@ export class GameRoom {
   get host(): Player | undefined {
     return this.byOpenid(this.hostOpenid)
   }
+}
+
+/** 表情/图片消息在 content 里是 <faceType=...> 之类的标记，展示时换成占位文本 */
+function normalizeSpeech(text: string): string {
+  const cleaned = text.replace(/<faceType=[^>]*>/g, '[动画表情]').trim()
+  if (!cleaned) return ''
+  return cleaned
 }
 
 function shuffle<T>(list: readonly T[], rng: () => number): T[] {
