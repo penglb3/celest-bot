@@ -640,11 +640,12 @@ export class GameRoom {
     this.ctx.send({ type: 'text', content: reason })
   }
 
-  /** 卧底人数只按规则自动：公开票型 5-7 人 2 个、8-10 人 3 个；隐藏票型固定 2 个 */
+  /** 卧底人数只按规则自动：公开票型 5-7 人 2 个、8-10 人 3 个；隐藏票型 8-10 人 2 个 */
   private resolveSpyCount(): number {
     const n = this.players.length
-    const auto = this.settings.voteMode === 'public' ? (n <= 7 ? 2 : 3) : 2
-    return Math.max(1, Math.min(auto, Math.floor(n / 2)))
+    const isPublic = this.settings.voteMode === 'public'
+    const spyCount = 1 + +!!(n >= 5 && isPublic) + +!!(n >= 8)
+    return spyCount
   }
 
   private settingsSummary(): string {
