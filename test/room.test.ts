@@ -337,3 +337,14 @@ test('开局消息带「玩法」跳转按钮（action.type=0）', () => {
   assert.ok(help, '应该有跳转按钮')
   assert.match(help.url ?? '', /docs\.qq\.com/)
 })
+
+
+test('玩家发言后昵称从占位名更正为真实昵称', () => {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('g5', ctx, () => 0)
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  room.join('u2', '玩家0BDB', 'm2')
+  assert.equal(room.bySeat(2)?.nickname, '玩家0BDB')
+  room.rename('u2', '星河')
+  assert.equal(room.bySeat(2)?.nickname, '星河')
+})

@@ -1,5 +1,6 @@
 import { GameRoom, type Button, type OutMessage, type RoomCtx } from '../core/room.ts'
 import { HELP_URL } from '../config.ts'
+import { splitMentions } from './text.ts'
 import type { QQApi, MessageBody } from '../qq/api.ts'
 import { buildKeyboard } from '../qq/keyboard.ts'
 
@@ -93,6 +94,8 @@ export class UndercoverService {
     if (room) {
       const player = room.byOpenid(openid)
       if (player) {
+        const nickname = author.member_nickname
+        if (nickname) room.rename(openid, nickname)
         room.recordSpeech(openid, rest)
         room.noteActivity(openid)
       }
@@ -298,6 +301,7 @@ export class UndercoverService {
       const info = await this.api.memberInfo(group, openid).catch(() => null)
       name = info?.username
       if (name) this.memberNameCache.set(cacheKey, name)
+      else this.log(`群成员信息接口没取到昵称（${mask(openid)}），先用占位名，等他发言后自动更正`)
     }
     room.join(openid, name ?? `玩家${openid.slice(-4)}`, undefined, eventId)
   }
@@ -321,20 +325,6 @@ export class UndercoverService {
       this.rooms.delete(group)
     }
   }
-}
-
-function splitMentions(content: string): { ids: string[]; rest: string } {
-  const ids: string[] = []
-  let rest = content
-  const re = /^\s*<@!?([A-Za-z0-9_-]+)>\s*/
-  for (;;) {
-    const m = re.exec(rest)
-    if (!m) break
-    const id = m[1]
-    if (id) ids.push(id)
-    rest = rest.slice(m[0].length)
-  }
-  return { ids, rest: rest.trim() }
 }
 
 function mask(value: string): string {

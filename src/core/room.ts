@@ -678,6 +678,12 @@ export class GameRoom {
     this.ctx.send({ type: 'text', content: reason })
   }
 
+  /** 玩家发言后把占位昵称更正成真实群昵称（只影响后续消息） */
+  rename(openid: string, nickname: string): void {
+    const player = this.byOpenid(openid)
+    if (player && nickname && player.nickname !== nickname) player.nickname = nickname
+  }
+
   /** 记录一条玩家发言（只在开启记录、且游戏进行中生效） */
   recordSpeech(openid: string, text: string): void {
     if (!this.settings.recordHistory) return
