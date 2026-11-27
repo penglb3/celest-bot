@@ -150,6 +150,10 @@ export class UndercoverService {
       return
     }
 
+    // 指令本身也算“有操作”：解除挂机、刷新昵称
+    room.rename(openid, nickname)
+    room.noteActivity(openid)
+
     if (command.startsWith('发言记录')) {
       const seat = Number(command.replace(/^发言记录\s*/, ''))
       if (!Number.isInteger(seat) || seat <= 0) {
