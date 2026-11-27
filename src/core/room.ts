@@ -3,6 +3,7 @@
  * 这样单测可以用假时钟 + 收集消息，把平票/加时/挂机/胜负这些分支都跑一遍。
  */
 import { pickPair, themeName, THEMES, type WordPair } from './words.ts'
+import { HELP_URL } from '../config.ts'
 
 export type VoteMode = 'public' | 'hidden'
 export type SpeakMode = 'sequential' | 'free'
@@ -40,13 +41,16 @@ export interface SpeechRecord {
 export interface Button {
   id: string
   label: string
-  data: string
+  /** 回调/指令按钮的 data；跳转按钮可省略 */
+  data?: string
   /** 未设置 = 所有人可点 */
   allowed?: string[]
   visitedLabel?: string
   style?: number
   /** true = 从这一颗按钮开始换行 */
   rowBreak?: boolean
+  /** 有 url = 跳转按钮（action.type=0），不走回调、不会触发互动事件 */
+  url?: string
 }
 
 export type OutMessage =
@@ -752,6 +756,7 @@ export class GameRoom {
   private lobbyButtons(): Button[] {
     return [
       { id: 'join_btn', label: '加入', data: 'join', style: 4 },
+      { id: 'help_btn', label: '玩法', url: HELP_URL, style: 1 },
       // 配置按钮不要 visited_label：带 visited 状态的按钮点过一次后可能就点不动了，需要能来回切
       { id: 'cfg_vote', label: '票型', data: 'cfg:vote', allowed: [this.hostOpenid], style: 1, rowBreak: true },
       { id: 'cfg_speak', label: '发言', data: 'cfg:speak', allowed: [this.hostOpenid], style: 1 },

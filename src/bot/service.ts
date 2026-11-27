@@ -1,4 +1,5 @@
-import { GameRoom, type OutMessage, type RoomCtx } from '../core/room.ts'
+import { GameRoom, type Button, type OutMessage, type RoomCtx } from '../core/room.ts'
+import { HELP_URL } from '../config.ts'
 import type { QQApi, MessageBody } from '../qq/api.ts'
 import { buildKeyboard } from '../qq/keyboard.ts'
 
@@ -101,9 +102,11 @@ export class UndercoverService {
 
   private handleCommand(group: string, openid: string, nickname: string, command: string, msgId: string): void {
     if (command.startsWith('帮助')) {
+      const helpButton: Button = { id: 'help_doc', label: '打开帮助文档', url: HELP_URL, style: 1 }
       this.enqueue(group, () => this.deliver(group, {
-        type: 'text',
+        type: 'markdown',
         replyTo: msgId,
+        buttons: [helpButton],
         content: [
           '/谁是卧底 —— 开一局（你成为房主；已有房间时视同加入）',
           '/加入 —— 加入当前房间',

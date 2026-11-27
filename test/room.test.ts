@@ -328,3 +328,12 @@ test('发言记录：开启后按条记录，结算时清空', () => {
   room.forceEnd('u1', 'm-end')
   assert.equal(room.getHistory(1)?.items.length, 0, '结算后立刻清空')
 })
+
+
+test('开局消息带「玩法」跳转按钮（action.type=0）', () => {
+  const { ctx } = setupUnstarted()
+  const lobby = ctx.markdowns()[0]
+  const help = lobby?.buttons?.find((b) => b.url)
+  assert.ok(help, '应该有跳转按钮')
+  assert.match(help.url ?? '', /docs\.qq\.com/)
+})

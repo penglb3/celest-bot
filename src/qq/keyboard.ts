@@ -34,11 +34,18 @@ function toPayload(b: Button): unknown {
           ...(b.visitedLabel ? { visited_label: b.visitedLabel.slice(0, 10) } : {}),
           style: b.style ?? 1,
         },
-    action: {
-      type: 1,
-      permission: b.allowed ? { type: 0, specify_user_ids: b.allowed } : { type: 2 },
-      data: b.data,
-      unsupport_tips: '当前 QQ 版本不支持按钮，请升级',
-    },
+    action: b.url
+      ? {
+          type: 0,
+          permission: { type: 2 },
+          data: b.url,
+          unsupport_tips: '当前 QQ 版本不支持跳转按钮，请升级',
+        }
+      : {
+          type: 1,
+          permission: b.allowed ? { type: 0, specify_user_ids: b.allowed } : { type: 2 },
+          data: b.data ?? '',
+          unsupport_tips: '当前 QQ 版本不支持按钮，请升级',
+        },
   })
 }
