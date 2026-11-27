@@ -53,7 +53,7 @@ export class UndercoverService {
       return
     }
     if (eventName === 'GROUP_AT_MESSAGE_CREATE' || eventName === 'GROUP_MESSAGE_CREATE') {
-      this.onGroupMessage(d)
+      this.onGroupMessage(d, eventName)
       return
     }
     if (eventName === 'INTERACTION_CREATE') {
@@ -61,7 +61,7 @@ export class UndercoverService {
     }
   }
 
-  private onGroupMessage(d: Record<string, unknown>): void {
+  private onGroupMessage(d: Record<string, unknown>, eventName: string): void {
     const author = (d.author ?? {}) as GroupAuthor
     if (author.bot === true) return
     const group = String(d.group_openid ?? '')
@@ -82,7 +82,9 @@ export class UndercoverService {
       this.botOpenid = ids[0] ?? ''
       this.log(`记录机器人 member_openid=${mask(this.botOpenid)}`)
     }
-    const atBot = this.botOpenid ? ids.includes(this.botOpenid) : ids.length > 0
+    // GROUP_AT_MESSAGE_CREATE 本身就是“@了机器人”，非全量模式下 content 里可能不带 @ 令牌
+    const atBot = eventName === 'GROUP_AT_MESSAGE_CREATE'
+      || (this.botOpenid ? ids.includes(this.botOpenid) : ids.length > 0)
     const command = rest.replace(/^\//, '').trim()
     const isCommand = COMMANDS.some((c) => command.startsWith(c))
 
