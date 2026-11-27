@@ -292,7 +292,7 @@ export class UndercoverService {
   private async joinByButton(group: string, openid: string, eventId?: string): Promise<void> {
     const room = this.rooms.get(group)
     if (!room) {
-      this.enqueue(group, () => this.deliver(group, { type: 'text', eventId, content: '当前没有进行中的游戏。' }))
+      this.enqueue(group, () => this.deliver(group, { type: 'text', eventId, content: '当前没有进行中的游戏，发 @机器人 /谁是卧底 开一局。' }))
       return
     }
     const cacheKey = `${group}:${openid}`
