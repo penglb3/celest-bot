@@ -76,6 +76,11 @@ export const VOTE_TIMEOUT_MS = 60_000
 
 const AT = (openid: string): string => `<qqbot-at-user id="${openid}" />`
 
+/** 昵称还没拿到时用的是「玩家 + openid 末四位」占位名 */
+export function isPlaceholderName(name: string): boolean {
+  return /^玩家[0-9A-Za-z]{4}$/.test(name)
+}
+
 export class GameRoom {
   readonly groupOpenid: string
   hostOpenid = ''
@@ -143,12 +148,12 @@ export class GameRoom {
     }
     const player = this.makePlayer({ openid, nickname }, this.players.length + 1)
     this.players.push(player)
-    const placeholder = /^玩家[0-9A-Za-z]{4}$/.test(player.nickname) ? '（发言后自动替换为真实昵称）' : ''
+    // 拿不到昵称时直接用 @，避免出现「玩家0BDB」这种神秘 ID
     this.ctx.send({
-      type: 'text',
+      type: 'markdown',
       replyTo,
       eventId,
-      content: `${player.seat}号 ${player.nickname} 加入${placeholder}，当前 ${this.players.length} 人。`,
+      content: `${player.seat}号 ${this.nameOrAt(player)} 加入，当前 ${this.players.length} 人。`,
     })
     if (this.players.length >= MAX_PLAYERS) {
       this.startGame()
@@ -424,7 +429,7 @@ export class GameRoom {
 
   private onSpeakerTimeout(player: Player): void {
     if (this.phase !== 'speaking') return
-    this.strikeIdle(player, `${player.seat}号 ${player.nickname} 超时未发言`)
+    this.strikeIdle(player, `${player.seat}号 超时未发言`)
     this.advanceSpeaker()
   }
 
@@ -687,7 +692,7 @@ export class GameRoom {
         this.ctx.send({
           type: 'markdown',
           replyTo,
-          content: `房主 ${player.nickname} 退出，房主转给 ${AT(next.openid)}，配置按钮已更新。`,
+          content: `房主 ${player.seat}号 退出，房主转给 ${AT(next.openid)}，配置按钮已更新。`,
           buttons: this.lobbyButtons(),
         })
         return
@@ -696,7 +701,7 @@ export class GameRoom {
     this.ctx.send({
       type: 'text',
       replyTo,
-      content: `${player.nickname} 退出，当前 ${this.players.length} 人。`,
+      content: `${player.seat}号 退出，当前 ${this.players.length} 人。`,
     })
   }
 
@@ -741,6 +746,10 @@ export class GameRoom {
 
   // ---------------------------------------------------------------- 工具
 
+  private nameOrAt(player: Player): string {
+    return isPlaceholderName(player.nickname) ? AT(player.openid) : player.nickname
+  }
+
   private makePlayer(host: { openid: string; nickname: string }, seat: number): Player {
     return {
       openid: host.openid,
@@ -771,7 +780,7 @@ export class GameRoom {
       player.idle = true
       this.ctx.send({
         type: 'text',
-        content: `${reason}\n${player.seat}号 ${player.nickname} 连续 ${player.idleStrikes} 次超时，视为挂机，后续跳过。`,
+        content: `${reason}\n${player.seat}号 连续 ${player.idleStrikes} 次超时，视为挂机，后续跳过。`,
       })
       return
     }

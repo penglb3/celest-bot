@@ -414,10 +414,23 @@ test('公开票型结算：按人分行的投票明细 + 分隔线', () => {
   assert.match(msg.content, /2号 .* 得 3 票，出局。/)
 })
 
-test('加入时昵称是占位名会提示发言后替换', () => {
+test('昵称未知时加入公告用 @ 代替占位名', () => {
   const ctx = new FakeCtx()
   const room = new GameRoom('g6', ctx, () => 0)
   room.open({ openid: 'u1', nickname: '房主' }, 'm1')
   room.join('u2', '玩家0BDB', 'm2')
-  assert.match(ctx.lastText(), /发言后自动替换为真实昵称/)
+  const msg = ctx.markdowns().at(-1)
+  assert.match(msg?.content ?? '', /^2号 <qqbot-at-user id="u2" \/> 加入/)
+  assert.equal((msg?.content ?? '').includes('玩家0BDB'), false)
+})
+
+test('超时/退出提示只用座位号，不展示昵称也不 @ 人', () => {
+  const started = setup(4)
+  started.ctx.advance(60_000)
+  assert.equal(started.ctx.lastText(), '1号 超时未发言')
+
+  const { ctx, room } = setupUnstarted()
+  room.join('u3', '玩家3', 'm3')
+  room.leave('u2', 'm4')
+  assert.equal(ctx.lastText(), '2号 退出，当前 2 人。')
 })

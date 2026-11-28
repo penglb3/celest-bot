@@ -1,4 +1,4 @@
-import { GameRoom, type Button, type OutMessage, type RoomCtx } from '../core/room.ts'
+import { GameRoom, isPlaceholderName, type Button, type OutMessage, type RoomCtx } from '../core/room.ts'
 import { HELP_URL } from '../config.ts'
 import { splitMentions } from './text.ts'
 import type { QQApi, MessageBody } from '../qq/api.ts'
@@ -11,6 +11,7 @@ interface GroupAuthor {
 }
 
 interface InteractionData {
+  id?: string
   type?: number
   data?: { resolved?: { button_data?: string; button_id?: string } }
   group_openid?: string
@@ -170,13 +171,14 @@ export class UndercoverService {
         this.hintTo(group, openid, `没有 ${seat} 号这名玩家。`, msgId)
         return
       }
+      const who = isPlaceholderName(data.player.nickname) ? `${seat}号` : `${seat}号 ${data.player.nickname}`
       const body = data.items.length === 0
-        ? `${seat}号 ${data.player.nickname} 还没有发言记录。`
+        ? `${who} 还没有发言记录。`
         : data.items.map((h) => `第${h.round}轮 ${h.phase}：${h.text}`).join('\n')
       this.enqueue(group, () => this.deliver(group, {
         type: 'markdown',
         replyTo: msgId,
-        content: `**${seat}号 ${data.player.nickname} 的发言（共 ${data.items.length} 条）**\n\n${body}`,
+        content: `**${who} 的发言（共 ${data.items.length} 条）**\n\n${body}`,
       }))
       return
     }
@@ -195,7 +197,7 @@ export class UndercoverService {
     const group = String(d.group_openid ?? '')
     const openid = String(d.group_member_openid ?? '')
     const buttonData = String(d.data?.resolved?.button_data ?? '')
-    const interactionId = String((d as unknown as { id?: string }).id ?? '')
+    const interactionId = String(d.id ?? '')
 
     // 3 秒内必须应答：先 fire-and-forget，再做业务
     if (interactionId) {
