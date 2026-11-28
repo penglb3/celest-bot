@@ -186,7 +186,7 @@ test('连续两次超时判挂机，之后发言顺序跳过', () => {
   ctx.advance(60_000)
   assert.equal(room.bySeat(1)?.idle, true)
   assert.equal(room.bySeat(1)?.idleStrikes, 2)
-  assert.match(ctx.lastText(), /挂机/)
+  assert.match(ctx.markdowns().find((m) => m.content.includes('挂机'))?.content ?? '', /连续 2 次超时/)
   passAll(room)
   voteAll(room, 2) // 投掉 2 号卧底，游戏继续
   assert.equal(room.bySeat(2)?.alive, false)
@@ -424,10 +424,11 @@ test('昵称未知时加入公告用 @ 代替占位名', () => {
   assert.equal((msg?.content ?? '').includes('玩家0BDB'), false)
 })
 
-test('超时/退出提示只用座位号，不展示昵称也不 @ 人', () => {
+test('超时会 @ 本人提醒，退出提示只用座位号', () => {
   const started = setup(4)
   started.ctx.advance(60_000)
-  assert.equal(started.ctx.lastText(), '1号 超时未发言')
+  const timeoutMsg = started.ctx.markdowns().find((m) => m.content.includes('超时未发言'))
+  assert.match(timeoutMsg?.content ?? '', /^<qqbot-at-user id="u1" \/> 1号 超时未发言/)
 
   const { ctx, room } = setupUnstarted()
   room.join('u3', '玩家3', 'm3')

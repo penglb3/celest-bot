@@ -429,7 +429,7 @@ export class GameRoom {
 
   private onSpeakerTimeout(player: Player): void {
     if (this.phase !== 'speaking') return
-    this.strikeIdle(player, `${player.seat}号 超时未发言`)
+    this.strikeIdle(player, '超时未发言，请尽快继续。')
     this.advanceSpeaker()
   }
 
@@ -559,7 +559,7 @@ export class GameRoom {
     }
     const justIdle = abstainers.filter((p) => p.idle)
     if (justIdle.length > 0) {
-      head.push(`判定挂机：${justIdle.map((p) => `${p.seat}号`).join('、')}。后续跳过发言与投票直至有操作。`)
+      head.push(`判定挂机：${justIdle.map((p) => `${p.seat}号 ${AT(p.openid)}`).join('、')}。后续跳过发言与投票直至有操作。`)
     }
 
     const compose = (tail: string): string =>
@@ -776,15 +776,16 @@ export class GameRoom {
       if (player.idleStrikes >= 2) player.idle = true
       return
     }
+    // 加入游戏就有推进义务：超时 @ 一下，切走了也能收到提醒
     if (player.idleStrikes >= 2 && !player.idle) {
       player.idle = true
       this.ctx.send({
-        type: 'text',
-        content: `${reason}\n${player.seat}号 连续 ${player.idleStrikes} 次超时，视为挂机，后续跳过。`,
+        type: 'markdown',
+        content: `${AT(player.openid)} ${player.seat}号 连续 ${player.idleStrikes} 次超时，视为挂机，后续跳过发言与投票直至有操作。`,
       })
       return
     }
-    this.ctx.send({ type: 'text', content: reason })
+    this.ctx.send({ type: 'markdown', content: `${AT(player.openid)} ${player.seat}号 ${reason}` })
   }
 
   /** 卧底人数只按规则自动：公开票型 5-7 人 2 个、8-10 人 3 个；隐藏票型 8-10 人 2 个 */
