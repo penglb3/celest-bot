@@ -754,7 +754,7 @@ export class GameRoom {
   /** 补发身份：只给请求者发一条只有他自己按钮的消息 */
   reissueIdentity(openid: string, replyTo?: string): void {
     if (this.phase === 'joining') {
-      this.hint(openid, '游戏还没开始，等发身份阶段再补发。', { replyTo })
+      this.hint(openid, '游戏还没开始呢！', { replyTo })
       return
     }
     if (this.phase === 'ended') return
