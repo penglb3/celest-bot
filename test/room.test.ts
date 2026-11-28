@@ -49,7 +49,7 @@ class FakeCtx implements RoomCtx {
 /** 固定 rng=0：5 人局 → 洗牌结果 [2,3,4,5,1]，卧底坐 2、3 号；词库取 #1（苹果/梨） */
 function setup(n = 5): { ctx: FakeCtx; room: GameRoom } {
   const ctx = new FakeCtx()
-  const room = new GameRoom('g1', ctx, () => 0)
+  const room = new GameRoom('g1', ctx, () => 0, (seats) => seats)
   room.open({ openid: 'u1', nickname: '房主' }, 'm1')
   for (let i = 2; i <= n; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
   room.startByHost('u1', 'm-start')
@@ -155,7 +155,7 @@ test('平民杀光卧底获胜', () => {
 
 test('自由发言：只有显式 /过 才算完成，光说话不结束', () => {
   const ctx = new FakeCtx()
-  const room = new GameRoom('g2', ctx, () => 0)
+  const room = new GameRoom('g2', ctx, () => 0, (seats) => seats)
   room.open({ openid: 'u1', nickname: '房主' }, 'm1')
   room.settings.speakMode = 'free'
   for (let i = 2; i <= 5; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
@@ -197,7 +197,7 @@ test('连续两次超时判挂机，之后发言顺序跳过', () => {
 
 test('人数不足超时取消；房主可提前开始', () => {
   const ctx = new FakeCtx()
-  const room = new GameRoom('g3', ctx, () => 0)
+  const room = new GameRoom('g3', ctx, () => 0, (seats) => seats)
   room.open({ openid: 'u1', nickname: '房主' }, 'm1')
   room.join('u2', '玩家2', 'm2')
   room.startByHost('u1', 'm-start')
@@ -220,7 +220,7 @@ test('配置：只有房主能改，toggle 生效并回显当前配置', () => {
 
 function setupUnstarted(): { ctx: FakeCtx; room: GameRoom } {
   const ctx = new FakeCtx()
-  const room = new GameRoom('g4', ctx, () => 0)
+  const room = new GameRoom('g4', ctx, () => 0, (seats) => seats)
   room.open({ openid: 'u1', nickname: '房主' }, 'm1')
   room.join('u2', '玩家2', 'm2')
   return { ctx, room }
@@ -274,7 +274,7 @@ test('开局前强制结束不公布身份', () => {
 test('卧底人数按流程图规则：4 人 1 个、公开 5-7 人 2 个、公开 8-10 人 3 个、隐藏 8-10 人 2 个', () => {
   const count = (n: number, hidden: boolean): number => {
     const ctx = new FakeCtx()
-    const room = new GameRoom('gx', ctx, () => 0)
+    const room = new GameRoom('gx', ctx, () => 0, (seats) => seats)
     room.open({ openid: 'u1', nickname: '房主' }, 'm1')
     if (hidden) room.toggleConfig('u1', 'vote', 'ev')
     for (let i = 2; i <= n; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
@@ -341,7 +341,7 @@ test('开局消息带「玩法」跳转按钮（action.type=0）', () => {
 
 test('玩家发言后昵称从占位名更正为真实昵称', () => {
   const ctx = new FakeCtx()
-  const room = new GameRoom('g5', ctx, () => 0)
+  const room = new GameRoom('g5', ctx, () => 0, (seats) => seats)
   room.open({ openid: 'u1', nickname: '房主' }, 'm1')
   room.join('u2', '玩家0BDB', 'm2')
   assert.equal(room.bySeat(2)?.nickname, '玩家0BDB')
@@ -416,7 +416,7 @@ test('公开票型结算：按人分行的投票明细 + 分隔线', () => {
 
 test('昵称未知时加入公告用 @ 代替占位名', () => {
   const ctx = new FakeCtx()
-  const room = new GameRoom('g6', ctx, () => 0)
+  const room = new GameRoom('g6', ctx, () => 0, (seats) => seats)
   room.open({ openid: 'u1', nickname: '房主' }, 'm1')
   room.join('u2', '玩家0BDB', 'm2')
   const msg = ctx.markdowns().at(-1)
@@ -434,4 +434,31 @@ test('超时会 @ 本人提醒，退出提示只用座位号', () => {
   room.join('u3', '玩家3', 'm3')
   room.leave('u2', 'm4')
   assert.equal(ctx.lastText(), '2号 退出，当前 2 人。')
+})
+
+
+test('顺序发言每轮都会打乱顺序（自由发言不打乱）', () => {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('g9', ctx, () => 0.5, (seats) => [...seats].reverse())
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  for (let i = 2; i <= 4; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
+  room.startByHost('u1', 'm-start')
+  assert.deepEqual(room.order, [4, 3, 2, 1], '第一轮按倒序（注入的 shuffle）')
+
+  passAll(room)
+  voteAll(room, 2)
+  assert.deepEqual(room.order, [4, 3, 1], '下一轮对存活玩家重新打乱（2 号已出局）')
+})
+
+test('发身份按钮：2 字词一行最多 4 个，3 字词一行最多 3 个', async () => {
+  const { buildKeyboard } = await import('../src/qq/keyboard.ts')
+  const make = (words: string[]): number[] => {
+    const rows = buildKeyboard(words.map((w, i) => ({
+      id: `id_${i}`, label: String(i + 1), data: `id:${i}`, visitedLabel: w,
+      rowBreak: i > 0 && i % (Math.max(...words.map((x) => x.length)) <= 2 ? 4 : 3) === 0,
+    })))?.content.rows ?? []
+    return rows.map((r) => r.buttons.length)
+  }
+  assert.deepEqual(make(['苹果', '雪梨', '可乐', '雪碧', '豆浆']), [4, 1])
+  assert.deepEqual(make(['冰淇淋', '雪糕', '三明治', '汉堡']), [3, 1])
 })

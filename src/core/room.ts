@@ -100,11 +100,18 @@ export class GameRoom {
 
   private readonly ctx: RoomCtx
   private readonly rng: () => number
+  private readonly shuffleSeats: (seats: number[]) => number[]
 
-  constructor(groupOpenid: string, ctx: RoomCtx, rng: () => number = Math.random) {
+  constructor(
+    groupOpenid: string,
+    ctx: RoomCtx,
+    rng: () => number = Math.random,
+    shuffleSeats?: (seats: number[]) => number[],
+  ) {
     this.groupOpenid = groupOpenid
     this.ctx = ctx
     this.rng = rng
+    this.shuffleSeats = shuffleSeats ?? ((seats) => shuffle(seats, rng))
   }
 
   // ---------------------------------------------------------------- 开局与加入
@@ -297,9 +304,10 @@ export class GameRoom {
     const pair = this.pair
     if (!pair) return
     const spyCount = this.players.filter((p) => p.isSpy).length
-    // TODO(UI): 每行按钮数目前按最长词粗估（5/4/3），需要实测不同词长下 visited_label 是否被省略号截断
+    // 一行按钮太多会挤掉 visited_label 里的词（实测 5 个/行会被省略号截断）：
+    // 2 字词最多 4 个/行，3 字及以上最多 3 个/行。4 字词是否要再降为 2 个/行待实测。
     const maxLen = Math.max(...this.players.map((p) => p.word.length))
-    const perRow = maxLen <= 2 ? 5 : maxLen <= 3 ? 4 : 3
+    const perRow = maxLen <= 2 ? 4 : 3
     this.ctx.send({
       type: 'markdown',
       content: [
@@ -329,7 +337,8 @@ export class GameRoom {
     }
     this.phase = 'speaking'
     this.freeSpeech = free
-    this.order = seats
+    // 顺序发言每轮随机顺序，避免固定顺序被针对
+    this.order = free ? seats : this.shuffleSeats(seats)
     this.speakerIdx = 0
     if (free) {
       this.ctx.send({
