@@ -480,16 +480,27 @@ export class GameRoom {
           return `${seat}号：${p ? AT(p.openid) : `(${seat})`}`
         }),
         '',
-        `点编号按钮投票（${VOTE_TIMEOUT_MS / 1000} 秒内，超时视为弃票）`,
+        `点编号按钮投票，或点「弃票」（${VOTE_TIMEOUT_MS / 1000} 秒内，超时视为弃票）`,
       ].join('\n'),
-      buttons: candidates.map((seat) => ({
-        id: `vote_${seat}`,
-        label: String(seat),
-        data: `vote:${seat}`,
-        allowed: voters,
-        visitedLabel: '已投',
-        style: 1,
-      })),
+      buttons: [
+        ...candidates.map((seat) => ({
+          id: `vote_${seat}`,
+          label: String(seat),
+          data: `vote:${seat}`,
+          allowed: voters,
+          visitedLabel: '已投',
+          style: 1,
+        })),
+        {
+          id: 'vote_abstain',
+          label: '弃票',
+          data: 'abstain',
+          allowed: voters,
+          visitedLabel: '已弃票',
+          style: 3,
+          rowBreak: true,
+        },
+      ],
     })
     this.ctx.schedule(() => this.onVoteTimeout(), VOTE_TIMEOUT_MS)
   }
@@ -508,14 +519,16 @@ export class GameRoom {
       this.hint(voterOpenid, '你已被判定为挂机，本局不参与投票。', { eventId })
       return
     }
-    const target = this.bySeat(targetSeat)
-    if (!target || !target.alive) {
-      this.hint(voterOpenid, '该玩家不在可投范围内。', { eventId })
-      return
-    }
-    if (this.isOvertime && !this.tieSeats.includes(targetSeat)) {
-      this.hint(voterOpenid, '加时投票只能投给平票的玩家。', { eventId })
-      return
+    if (targetSeat !== 0) {
+      const target = this.bySeat(targetSeat)
+      if (!target || !target.alive) {
+        this.hint(voterOpenid, '该玩家不在可投范围内。', { eventId })
+        return
+      }
+      if (this.isOvertime && !this.tieSeats.includes(targetSeat)) {
+        this.hint(voterOpenid, '加时投票只能投给平票的玩家。', { eventId })
+        return
+      }
     }
     if (this.votes.has(voter.seat)) {
       this.hint(voterOpenid, '你已经投过了。', { eventId })
@@ -547,7 +560,10 @@ export class GameRoom {
 
   private tally(): Map<number, number> {
     const counts = new Map<number, number>()
-    for (const target of this.votes.values()) counts.set(target, (counts.get(target) ?? 0) + 1)
+    for (const target of this.votes.values()) {
+      if (target === 0) continue
+      counts.set(target, (counts.get(target) ?? 0) + 1)
+    }
     return counts
   }
 
@@ -563,8 +579,10 @@ export class GameRoom {
         })
       head.push(['投票明细：', ...lines].join('\n'))
     }
-    if (abstainers.length > 0) {
-      head.push(`弃票：${abstainers.map((p) => `${p.seat}号`).join('、')}。`)
+    const explicitAbstain = [...this.votes.entries()].filter(([, target]) => target === 0).map(([voter]) => voter)
+    const abstainSeats = [...new Set([...abstainers.map((p) => p.seat), ...explicitAbstain])].sort((a, b) => a - b)
+    if (abstainSeats.length > 0) {
+      head.push(`弃票：${abstainSeats.map((seat) => `${seat}号`).join('、')}。`)
     }
     const justIdle = abstainers.filter((p) => p.idle)
     if (justIdle.length > 0) {
@@ -580,6 +598,13 @@ export class GameRoom {
       return
     }
     const counts = this.tally()
+    if (counts.size === 0) {
+      this.ctx.send({ type: 'markdown', content: compose('本轮全部弃票，无人出局，进入下一轮。') })
+      this.isOvertime = false
+      this.tieSeats = []
+      this.nextRound()
+      return
+    }
     const max = Math.max(...counts.values())
     const top = [...counts.entries()].filter(([, n]) => n === max).map(([seat]) => seat).sort((a, b) => a - b)
 

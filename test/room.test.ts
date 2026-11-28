@@ -95,7 +95,8 @@ test('顺序发言：全部 /过 后进入投票；投票最高票出局并进�
   assert.equal(room.phase, 'voting')
   const voteMsg = ctx.markdowns().at(-1)
   assert.ok(voteMsg?.buttons)
-  assert.equal(voteMsg.buttons.length, 5)
+  assert.equal(voteMsg.buttons?.filter((b) => b.data?.startsWith('vote:')).length, 5)
+  assert.ok(voteMsg.buttons?.some((b) => b.data === 'abstain' && b.style === 3))
 
   voteAll(room, 2)
   assert.equal(room.bySeat(2)?.alive, false)
@@ -461,4 +462,31 @@ test('发身份按钮：2 字词一行最多 4 个，3 字词一行最多 3 个'
   }
   assert.deepEqual(make(['苹果', '雪梨', '可乐', '雪碧', '豆浆']), [4, 1])
   assert.deepEqual(make(['冰淇淋', '雪糕', '三明治', '汉堡']), [3, 1])
+})
+
+
+test('弃票按钮：全员弃票则无人出局进入下一轮', () => {
+  const { ctx, room } = setup(4)
+  passAll(room)
+  for (const p of room.players) room.castVote(p.openid, 0)
+  assert.equal(room.players.every((p) => p.alive), true)
+  assert.equal(room.round, 2)
+  const msg = ctx.markdowns().find((m) => m.content.includes('全部弃票'))
+  assert.ok(msg, '应提示全部弃票')
+  assert.match(msg.content, /弃票：1号、2号、3号、4号/)
+})
+
+test('弃票与投票混投：弃票计入弃票行，不参与票数排序', () => {
+  const { ctx, room } = setup(5)
+  passAll(room)
+  room.castVote('u1', 2)
+  room.castVote('u2', 2)
+  room.castVote('u3', 0)
+  room.castVote('u4', 3)
+  room.castVote('u5', 3)
+  const msg = ctx.markdowns().find((m) => m.content.includes('投票明细：'))
+  assert.ok(msg)
+  assert.match(msg.content, /2号 得2票 <-- 1号，2号。/)
+  assert.match(msg.content, /3号 得2票 <-- 4号，5号。/)
+  assert.match(msg.content, /弃票：3号。/)
 })
