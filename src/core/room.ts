@@ -53,6 +53,8 @@ export interface Button {
   rowBreak?: boolean
   /** 有 url = 跳转按钮（action.type=0），不走回调、不会触发互动事件 */
   url?: string
+  /** 有 command = 指令按钮（action.type=2），点击后把「@机器人 command」塞进输入框 */
+  command?: string
 }
 
 export type OutMessage =
@@ -318,15 +320,18 @@ export class GameRoom {
         '',
         '点自己编号的按钮看词，别人点不了你的按钮。',
       ].join('\n'),
-      buttons: this.players.map((p, i) => ({
-        id: `id_${p.seat}`,
-        label: String(p.seat),
-        data: `id:${p.seat}`,
-        allowed: [p.openid],
-        visitedLabel: p.word,
-        style: 1,
-        rowBreak: i > 0 && i % perRow === 0,
-      })),
+      buttons: [
+        ...this.players.map((p, i) => ({
+          id: `id_${p.seat}`,
+          label: String(p.seat),
+          data: `id:${p.seat}`,
+          allowed: [p.openid],
+          visitedLabel: p.word,
+          style: 1,
+          rowBreak: i > 0 && i % perRow === 0,
+        })),
+        { id: 'reissue_btn', label: '补发身份', command: '/补发身份', style: 0, rowBreak: true },
+      ],
     })
   }
 
@@ -744,6 +749,33 @@ export class GameRoom {
     this.ctx.cancel()
     this.clearHistories()
     this.ctx.send({ type: 'text', content: reason })
+  }
+
+  /** 补发身份：只给请求者发一条只有他自己按钮的消息 */
+  reissueIdentity(openid: string, replyTo?: string): void {
+    if (this.phase === 'joining') {
+      this.hint(openid, '游戏还没开始，等发身份阶段再补发。', { replyTo })
+      return
+    }
+    if (this.phase === 'ended') return
+    const player = this.byOpenid(openid)
+    if (!player) {
+      this.hint(openid, '你不在本局玩家中。', { replyTo })
+      return
+    }
+    this.ctx.send({
+      type: 'markdown',
+      replyTo,
+      content: `${AT(openid)} 你的身份（词组 #${this.pair?.id ?? '?'}），点按钮查看：`,
+      buttons: [{
+        id: `id_${player.seat}`,
+        label: String(player.seat),
+        data: `id:${player.seat}`,
+        allowed: [player.openid],
+        visitedLabel: player.word,
+        style: 1,
+      }],
+    })
   }
 
   /** 玩家发言后把占位昵称更正成真实群昵称（只影响后续消息） */

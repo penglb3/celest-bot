@@ -22,7 +22,7 @@ export interface ServiceOptions {
   log?: (line: string) => void
 }
 
-const COMMANDS = ['谁是卧底', '加入', '退出', '开始', '结束', '过', '帮助', '发言记录'] as const
+const COMMANDS = ['谁是卧底', '加入', '退出', '开始', '结束', '过', '帮助', '发言记录', '补发身份'] as const
 
 /** 把网关事件翻译成房间动作，并把房间要发的东西按顺序发到群里 */
 export class UndercoverService {
@@ -155,6 +155,11 @@ export class UndercoverService {
     // 指令本身也算“有操作”：解除挂机、刷新昵称
     room.rename(openid, nickname)
     room.noteActivity(openid)
+
+    if (command.startsWith('补发身份')) {
+      room.reissueIdentity(openid, msgId)
+      return
+    }
 
     if (command.startsWith('发言记录')) {
       const seat = Number(command.replace(/^发言记录\s*/, ''))

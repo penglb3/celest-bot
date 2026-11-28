@@ -34,7 +34,14 @@ function toPayload(b: Button): unknown {
           ...(b.visitedLabel ? { visited_label: b.visitedLabel.slice(0, 10) } : {}),
           style: b.style ?? 1,
         },
-    action: b.url
+    action: b.command
+      ? {
+          type: 2,
+          permission: { type: 2 },
+          data: b.command,
+          unsupport_tips: '当前 QQ 版本不支持指令按钮，请升级',
+        }
+      : b.url
       ? {
           type: 0,
           permission: { type: 2 },

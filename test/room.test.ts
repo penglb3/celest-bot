@@ -80,7 +80,8 @@ test('开局：发身份消息带词组编号、每人一个按钮、卧底数�
   assert.equal(room.players.filter((p) => p.isSpy).length, 2)
   const identity = ctx.markdowns().find((m) => m.content.includes('本局词组'))
   assert.ok(identity, '应该有发身份消息')
-  assert.equal(identity.buttons?.length, 5, '5 人局应有 5 个身份按钮')
+  assert.equal(identity.buttons?.filter((b) => b.data?.startsWith('id:')).length, 5, '5 人局应有 5 个身份按钮')
+  assert.ok(identity.buttons?.some((b) => b.command === '/补发身份' && b.style === 0), '应有补发身份指令按钮')
   for (const p of room.players) {
     const btn: Button | undefined = identity.buttons?.find((b) => b!.label === String(p.seat))
     assert.ok(btn, `${p.seat}号应该有按钮`)
@@ -489,4 +490,21 @@ test('弃票与投票混投：弃票计入弃票行，不参与票数排序', ()
   assert.match(msg.content, /2号 得2票 <-- 1号，2号。/)
   assert.match(msg.content, /3号 得2票 <-- 4号，5号。/)
   assert.match(msg.content, /弃票：3号。/)
+})
+
+
+test('补发身份：只回一条只有本人按钮的消息', () => {
+  const { ctx, room } = setup(5)
+  room.reissueIdentity('u3', 'm-r')
+  const msg = ctx.markdowns().at(-1)
+  assert.match(msg?.content ?? '', /^<qqbot-at-user id="u3" \/> 你的身份/)
+  assert.equal(msg?.buttons?.length, 1)
+  assert.deepEqual(msg?.buttons?.[0]?.allowed, ['u3'])
+  assert.equal(msg?.buttons?.[0]?.visitedLabel, room.bySeat(3)?.word)
+})
+
+test('补发身份：开局前只提示，不发按钮', () => {
+  const { ctx, room } = setupUnstarted()
+  room.reissueIdentity('u2', 'm-r')
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /游戏还没开始/)
 })
