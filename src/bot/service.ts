@@ -23,7 +23,7 @@ export interface ServiceOptions {
   log?: (line: string) => void
 }
 
-const COMMANDS = ['谁是卧底', '加入肥鱼', '加入', '退出', '开始', '结束', '过', '帮助', '发言记录', '补发身份'] as const
+const COMMANDS = ['谁是卧底', '加入肥鱼', '踢出肥鱼', '加入', '退出', '开始', '结束', '过', '帮助', '发言记录', '补发身份'] as const
 
 /** 把网关事件翻译成房间动作，并把房间要发的东西按顺序发到群里 */
 export class UndercoverService implements AgentHost {
@@ -194,6 +194,23 @@ export class UndercoverService implements AgentHost {
         replyTo: msgId,
         content: `**${who} 的发言（共 ${data.items.length} 条）**\n\n${body}`,
       }))
+      return
+    }
+
+    if (command.startsWith('踢出肥鱼')) {
+      if (!this.agentGroups.has(group)) {
+        this.hintTo(group, openid, '本群还没有开通 AI 玩家。', msgId)
+        return
+      }
+      if (openid !== room.hostOpenid) {
+        this.hintTo(group, openid, '只有房主能踢出大肥鱼。', msgId)
+        return
+      }
+      if (!room.removeAgent()) {
+        this.hintTo(group, openid, room.phase === 'joining' ? '本局没有大肥鱼。' : '开局后不能踢出大肥鱼。', msgId)
+        return
+      }
+      this.log(`AI 玩家被踢出（${mask(group)}）`)
       return
     }
 

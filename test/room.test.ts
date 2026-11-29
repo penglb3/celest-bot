@@ -581,3 +581,25 @@ test('每局最多一只 AI 玩家', () => {
   assert.equal(room.addAgent('大肥鱼2'), null)
   assert.equal(room.players.filter((p) => p.kind === 'agent').length, 1)
 })
+
+
+test('加入阶段可以踢出 AI 玩家，座位重新编号', () => {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('gak', ctx, () => 0, (seats) => seats)
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  room.addAgent('大肥鱼')
+  room.join('u2', '玩家2', 'm2')
+  assert.equal(room.bySeat(2)?.kind, 'agent')
+  assert.equal(room.removeAgent(), true)
+  assert.equal(room.agentPlayer, undefined)
+  assert.equal(room.players.length, 2)
+  assert.deepEqual(room.players.map((p) => p.seat), [1, 2])
+  assert.match(ctx.lastText(), /已被踢出，当前 2 人/)
+  assert.equal(room.removeAgent(), false, '没有肥鱼时返回 false')
+})
+
+test('开局后不能踢出 AI 玩家', () => {
+  const { room } = setupAgent(5)
+  assert.equal(room.removeAgent(), false)
+  assert.ok(room.agentPlayer)
+})

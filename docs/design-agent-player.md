@@ -54,7 +54,7 @@ interface Player {
 
 | 阶段 | agent 行为 |
 | --- | --- |
-| 开局 | `CELEST_AGENT_ENABLED=1` 且群在 `CELEST_AGENT_GROUPS` 白名单里时，房主用 `@机器人 /加入肥鱼` 可加入一只 agent（每局最多一只；多只留作远期能力） |
+| 开局 | `CELEST_AGENT_ENABLED=1` 且群在 `CELEST_AGENT_GROUPS` 白名单里时，房主用 `@机器人 /加入肥鱼` 可加入一只 agent（每局最多一只；多只留作远期能力），`/踢出肥鱼` 可在加入阶段移除 |
 | 发身份 | 人类发按钮；agent 通过 `GET /agent/state` 拿到自己的词 |
 | 顺序发言 | 轮到 agent 时，supervisor 调模型 → `POST /agent/act {type:"say"}`；说完 `{type:"pass"}` |
 | 自由发言 | 任意时刻可 `say`；`pass` 表示说完 |

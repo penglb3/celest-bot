@@ -836,6 +836,24 @@ export class GameRoom {
     return player
   }
 
+  /** 加入阶段踢出 AI 玩家，并重新编号座位 */
+  removeAgent(): boolean {
+    if (this.phase !== 'joining') return false
+    const agent = this.agentPlayer
+    if (!agent) return false
+    const seat = agent.seat
+    this.players = this.players.filter((p) => p !== agent)
+    this.players.forEach((p, i) => {
+      p.seat = i + 1
+    })
+    this.bump()
+    this.ctx.send({
+      type: 'text',
+      content: `${seat}号 ${agent.nickname}（AI） 已被踢出，当前 ${this.players.length} 人。`,
+    })
+    return true
+  }
+
   agentSay(openid: string, text: string): AgentResult {
     const player = this.checkAgentTurn(openid)
     if ('error' in player) return player
