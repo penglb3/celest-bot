@@ -13,7 +13,9 @@ export interface WordPair {
   undercover: string
 }
 
-const file = fileURLToPath(new URL('../../data/words.json', import.meta.url))
+// 词库不入库（见 .gitignore）：生产环境用 CELEST_WORDS_FILE 指向 /etc/celest-bot/words.json
+const file = process.env.CELEST_WORDS_FILE
+  || fileURLToPath(new URL('../../data/words.json', import.meta.url))
 const data = JSON.parse(readFileSync(file, 'utf8')) as { themes: Theme[]; pairs: WordPair[] }
 
 export const THEMES: readonly Theme[] = data.themes

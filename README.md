@@ -11,7 +11,7 @@ QQ 官方机器人实现的群内「谁是卧底」：房主开局、按钮配�
 ## 目录
 
 ```
-data/words.json        100 组带编号的词对，5 个主题（civil=平民词，undercover=卧底词）
+data/words.json        词库（**不入 git**，部署时单独提供；见下方「词库」）
 src/core/room.ts       纯状态机：加入/配置/发身份/发言/投票/结算/胜负
 src/core/words.ts      词库读取与随机
 src/qq/api.ts          access_token、发消息、应答互动
@@ -48,6 +48,17 @@ spike/                 能力验证探针（一次性工具）
 - [ ] 帮助文档（[docs/HELP.md](docs/HELP.md)）上传腾讯文档后，在开局消息里加 `action.type=0` 跳转按钮。
 - [ ] 私聊发身份（暂不做，群按钮体验已够用）。
 
+## 词库
+
+`data/words.json` 不再提交到仓库（历史提交里仍有旧版本，不再处理）。本地开发直接放在 `data/words.json`；
+生产环境建议放 `/etc/celest-bot/words.json`（`chmod 600`，属主为运行 bot 的用户），并用环境变量指定：
+
+```bash
+CELEST_WORDS_FILE=/etc/celest-bot/words.json
+```
+
+词库是纯数据，不影响 `npm test`/`tsc`，但本地跑测试也需要这份文件存在。
+
 ## 运行
 
 ```bash
@@ -72,6 +83,7 @@ node src/main.ts --env-file ../env-secrets.sh
 | `CELEST_BOT_OPENID` | 否 | 机器人自己的 group member_openid；不填则首次 `@机器人 /命令` 时自动学习 |
 | `QQ_API_BASE` | 否 | 默认 `https://api.bot.qq.com` |
 | `CELEST_HELP_URL` | 否 | 「玩法」按钮跳转地址，默认指向腾讯文档帮助页 |
+| `CELEST_WORDS_FILE` | 否 | 词库路径，默认 `data/words.json` |
 
 ## 部署（systemd）
 

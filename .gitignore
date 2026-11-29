@@ -3,3 +3,4 @@ spike/logs/
 .local/
 .env
 *.log
+data/*data/words.json
