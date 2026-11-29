@@ -23,7 +23,7 @@ export interface ServiceOptions {
   log?: (line: string) => void
 }
 
-const COMMANDS = ['谁是卧底', '加入', '退出', '开始', '结束', '过', '帮助', '发言记录', '补发身份'] as const
+const COMMANDS = ['谁是卧底', '加入肥鱼', '加入', '退出', '开始', '结束', '过', '帮助', '发言记录', '补发身份'] as const
 
 /** 把网关事件翻译成房间动作，并把房间要发的东西按顺序发到群里 */
 export class UndercoverService implements AgentHost {
@@ -38,6 +38,11 @@ export class UndercoverService implements AgentHost {
   private readonly groupModes = new Map<string, 'full' | 'at'>()
   private readonly agentEnabled = process.env.CELEST_AGENT_ENABLED === '1'
   private readonly agentName = process.env.CELEST_AGENT_NAME || '大肥鱼'
+  private readonly agentToken = process.env.CELEST_AGENT_TOKEN || ''
+  /** 只有这些群允许 /加入肥鱼（按群放通，后续每个群可以配不同 API key） */
+  private readonly agentGroups = new Set(
+    (process.env.CELEST_AGENT_GROUPS ?? '').split(/[\s,;]+/).filter(Boolean),
+  )
   private readonly agentActionTimes: number[] = []
   private readonly memberNameCache = new Map<string, string>()
   private botOpenid = process.env.CELEST_BOT_OPENID ?? ''
@@ -147,10 +152,6 @@ export class UndercoverService implements AgentHost {
       const room = new GameRoom(group, this.makeCtx(group))
       this.rooms.set(group, room)
       room.open({ openid, nickname }, msgId)
-      if (this.agentEnabled) {
-        room.addAgent(this.agentName)
-        this.log(`已加入 AI 玩家：${this.agentName}`)
-      }
       return
     }
 
@@ -193,6 +194,32 @@ export class UndercoverService implements AgentHost {
         replyTo: msgId,
         content: `**${who} 的发言（共 ${data.items.length} 条）**\n\n${body}`,
       }))
+      return
+    }
+
+    if (command.startsWith('加入肥鱼')) {
+      if (!this.agentEnabled || !this.agentToken) {
+        this.hintTo(group, openid, 'AI 玩家未启用（缺少 CELEST_AGENT_TOKEN）。', msgId)
+        return
+      }
+      if (!this.agentGroups.has(group)) {
+        this.hintTo(group, openid, '本群还没有开通 AI 玩家。', msgId)
+        return
+      }
+      if (room.phase !== 'joining') {
+        this.hintTo(group, openid, '只有加入阶段才能叫大肥鱼上车。', msgId)
+        return
+      }
+      if (room.agentPlayer) {
+        this.hintTo(group, openid, '本局已经有一只大肥鱼了。', msgId)
+        return
+      }
+      const added = room.addAgent(this.agentName)
+      if (!added) {
+        this.hintTo(group, openid, '房间满了，大肥鱼上不了车。', msgId)
+        return
+      }
+      this.log(`AI 玩家加入：${this.agentName}（${mask(group)}）`)
       return
     }
 

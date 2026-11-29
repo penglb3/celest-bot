@@ -571,3 +571,13 @@ test('AI 玩家：快照只给自己的词，投票/弃票可用', () => {
   assert.equal(room.votes.get(agent.seat), 0)
   assert.equal((room.agentSnapshot() as Record<string, unknown>).yourTurn, false, '投完票就不再催')
 })
+
+
+test('每局最多一只 AI 玩家', () => {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('gai', ctx, () => 0, (seats) => seats)
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  assert.ok(room.addAgent('大肥鱼'))
+  assert.equal(room.addAgent('大肥鱼2'), null)
+  assert.equal(room.players.filter((p) => p.kind === 'agent').length, 1)
+})

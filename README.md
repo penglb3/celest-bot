@@ -31,6 +31,7 @@ spike/                 能力验证探针（一次性工具）
 | --- | --- |
 | `@机器人 /谁是卧底` | 开一局，发起人成为房主 |
 | `@机器人 /加入` | 加入当前房间（4~10 人）；也可以点开局消息里的「加入」按钮 |
+| `@机器人 /加入肥鱼` | 加入阶段叫一只 AI 玩家（每局最多一只；按群白名单开放） |
 | `@机器人 /退出` | 加入阶段退出；房主退出会转让房主 |
 | `@机器人 /开始` | 房主提前开始（4 人起） |
 | `@机器人 /结束` | 房主强制结束（debug 用，直接公布所有人身份） |
@@ -86,14 +87,15 @@ node src/main.ts --env-file ../env-secrets.sh
 | `QQ_API_BASE` | 否 | 默认 `https://api.bot.qq.com` |
 | `CELEST_HELP_URL` | 否 | 「玩法」按钮跳转地址，默认指向腾讯文档帮助页 |
 | `CELEST_WORDS_FILE` | 否 | 词库路径，默认 `data/words.json` |
-| `CELEST_AGENT_ENABLED` | 否 | `1` 时每局自动带一个 AI 玩家，并启动 Agent API |
+| `CELEST_AGENT_ENABLED` | 否 | `1` 时启动 Agent API；AI 通过 `/加入肥鱼` 入座 |
 | `CELEST_AGENT_NAME` | 否 | AI 玩家显示名，默认「大肥鱼」 |
 | `CELEST_AGENT_TOKEN` | 否 | Agent API 的 Bearer token（启用时必填） |
 | `CELEST_AGENT_PORT` | 否 | Agent API 端口，默认 8790，只绑 127.0.0.1 |
+| `CELEST_AGENT_GROUPS` | 否 | 允许 `/加入肥鱼` 的群 openid，逗号分隔（按群放通，便于以后每群单独配 key） |
 
 ## AI 玩家（可选）
 
-设计见 [docs/design-agent-player.md](docs/design-agent-player.md)。开启后，每局会自动加入一个名为「大肥鱼」的 AI 玩家：
+设计见 [docs/design-agent-player.md](docs/design-agent-player.md)。开启后，在允许的群里用 `@机器人 /加入肥鱼` 把 AI 拉进当前房间（每局最多一只）：
 
 - AI 不连 QQ、不点按钮；它的词只通过 `GET /agent/state` 下发（只含自己的词），发言由 bot 代发为「3号 大肥鱼（AI）：…」；
 - 接口只绑 `127.0.0.1`，Bearer token 鉴权，带 `seq` 幂等；没有查询他人词的端点；

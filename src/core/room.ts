@@ -822,6 +822,7 @@ export class GameRoom {
   /** 开局阶段把 AI 玩家加进房间 */
   addAgent(name: string): Player | null {
     if (this.phase !== 'joining' || this.players.length >= MAX_PLAYERS) return null
+    if (this.agentPlayer) return null
     const openid = `agent:${name}`
     if (this.players.some((p) => p.openid === openid)) return null
     const player = this.makePlayer({ openid, nickname: name }, this.players.length + 1, 'agent')

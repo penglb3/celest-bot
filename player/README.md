@@ -16,11 +16,12 @@ sudo cp supervisor.mjs prompt.md /home/celest-player/player/
 sudo chown -R celest-player:celest-player /home/celest-player/player
 
 # 环境变量（key 换成自己的，token 与 celest-bot 一致）
+AGENT_TOKEN=$(openssl rand -hex 32)   # 只生成一次，celest-bot 那边也要写同一个值
 sudo install -d -m 750 -o celest-player -g celest-player /etc/celest-player
-sudo -u celest-player tee /etc/celest-player/env >/dev/null <<'ENV'
+sudo -u celest-player tee /etc/celest-player/env >/dev/null <<ENV
 DEEPSEEK_API_KEY=sk-xxxxxxxx
 DSH_HOME=/home/celest-player/.dsh
-CELEST_AGENT_TOKEN=与 celest-bot 相同的 token
+CELEST_AGENT_TOKEN=$AGENT_TOKEN
 CELEST_BOT_AGENT_URL=http://127.0.0.1:8790
 ENV
 sudo chmod 600 /etc/celest-player/env

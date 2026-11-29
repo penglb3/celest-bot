@@ -54,7 +54,7 @@ interface Player {
 
 | 阶段 | agent 行为 |
 | --- | --- |
-| 开局 | `CELEST_AGENT_ENABLED=1` 时，创建房间后自动加入一个 agent 玩家（名字 `CELEST_AGENT_NAME`，默认“大肥鱼”）；也可后续扩展成“点按钮加入” |
+| 开局 | `CELEST_AGENT_ENABLED=1` 且群在 `CELEST_AGENT_GROUPS` 白名单里时，`@机器人 /加入肥鱼` 可加入一只 agent（每局最多一只；多只留作远期能力） |
 | 发身份 | 人类发按钮；agent 通过 `GET /agent/state` 拿到自己的词 |
 | 顺序发言 | 轮到 agent 时，supervisor 调模型 → `POST /agent/act {type:"say"}`；说完 `{type:"pass"}` |
 | 自由发言 | 任意时刻可 `say`；`pass` 表示说完 |
@@ -131,7 +131,7 @@ interface Player {
 | `CELEST_AGENT_NAME` | AI 显示名，默认“大肥鱼” |
 | `CELEST_AGENT_TOKEN` | Agent API 的 Bearer token |
 | `CELEST_AGENT_PORT` | 默认 8790 |
-| `CELEST_AGENT_SECRET_WORDS` | 预留，不需要 |
+| `CELEST_AGENT_GROUPS` | 允许 `/加入肥鱼` 的群，逗号分隔；按群放通，后续可支持每群独立 API key |
 
 ### 3.6 代码改动清单
 
