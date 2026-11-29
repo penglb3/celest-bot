@@ -337,6 +337,9 @@ export class UndercoverService implements AgentHost {
   }
 
   private async deliver(group: string, msg: OutMessage): Promise<void> {
+    if (msg.type === 'markdown' && msg.content.includes('（AI）：')) {
+      this.log(`AI 发言发送：${msg.content.slice(0, 80)}`)
+    }
     const body = this.bodyOf(msg)
     const anchor = msg.replyTo ?? this.lastMsgId.get(group)
     const used = anchor ? (this.replyCount.get(anchor) ?? 0) : 99

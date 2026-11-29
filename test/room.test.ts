@@ -362,10 +362,10 @@ test('未 @ 的「过」发确认按钮，点确认后进入下一位', () => {
   const prompt = ctx.markdowns().at(-1)
   assert.match(prompt?.content ?? '', /请确认完成发言/)
   const btn = prompt?.buttons?.[0]
-  assert.equal(btn?.data, 'pass')
+  assert.match(btn?.data ?? '', /^pass:\d+$/)
   assert.deepEqual(btn?.allowed, ['u1'])
 
-  room.confirmPass('u1', 'ev')
+  room.confirmPass('u1', '1', 'ev')
   assert.equal(room.speakerIdx, 1)
 })
 
@@ -602,4 +602,17 @@ test('开局后不能踢出 AI 玩家', () => {
   const { room } = setupAgent(5)
   assert.equal(room.removeAgent(), false)
   assert.ok(room.agentPlayer)
+})
+
+
+test('过按钮带轮次：过期按钮不会误跳过，成功有回执', () => {
+  const { ctx, room } = setup(4)
+  room.promptPass('u1', 'm1')
+  room.confirmPass('u1', '999', 'ev')
+  assert.equal(room.speakerIdx, 0, '过期按钮不应生效')
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /已经过期/)
+
+  room.confirmPass('u1', '1', 'ev')
+  assert.equal(room.speakerIdx, 1, '当前轮次按钮生效')
+  assert.match(ctx.lastText(), /已确认跳过发言/)
 })

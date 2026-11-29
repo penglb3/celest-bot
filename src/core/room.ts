@@ -404,6 +404,7 @@ export class GameRoom {
         `${player.seat}号 ${this.tag(player)} 请发言（${SPEAK_TIMEOUT_MS / 1000} 秒），说完 @机器人 /过`,
       ].join('\n'),
     })
+    this.bump()
     this.schedule(() => this.onSpeakerTimeout(player), SPEAK_TIMEOUT_MS)
   }
 
@@ -431,12 +432,21 @@ export class GameRoom {
       type: 'markdown',
       replyTo,
       content: `${this.tag(player)} 请确认完成发言（发送 "@机器人 过" 可免确认）`,
-      buttons: [{ id: 'pass_confirm', label: '确认过', data: 'pass', allowed: [openid], visitedLabel: '已确认', style: 1 }],
+      buttons: [{ id: 'pass_confirm', label: '确认过', data: `pass:${this.round}`, allowed: [openid], visitedLabel: '已确认', style: 1 }],
     })
   }
 
-  confirmPass(openid: string, eventId?: string): void {
+  confirmPass(openid: string, roundToken: string, eventId?: string): void {
+    if (this.phase !== 'speaking' || Number(roundToken) !== this.round) {
+      this.hint(openid, '这个确认按钮已经过期了，重新发 @机器人 过 就行。', { eventId })
+      return
+    }
+    const player = this.byOpenid(openid)
+    if (!player) return
     this.pass(openid, undefined, eventId)
+    if (this.phase === 'speaking' || this.phase === 'voting') {
+      this.ctx.send({ type: 'text', content: `${player.seat}号 已确认跳过发言。` })
+    }
   }
 
   /** 用户 @机器人 /过 */
@@ -677,7 +687,8 @@ export class GameRoom {
       type: 'markdown',
       content: compose(`平票（${top.join('、')}号），进入加时：仅这几位再发言一轮，然后重投。`),
     })
-    this.beginSpeak(top, false)
+    const speakers = top.filter((seat) => !this.bySeat(seat)?.idle)
+    this.beginSpeak(speakers.length > 0 ? speakers : top, false)
   }
 
   private checkWin(): void {
@@ -882,7 +893,6 @@ export class GameRoom {
     const player = this.byOpenid(openid)
     if (!player || player.kind !== 'agent') return { ok: false, error: 'not_agent' }
     if (!player.alive) return { ok: false, error: 'dead' }
-    if (player.idle) return { ok: false, error: 'idle' }
     if (this.votes.has(player.seat)) return { ok: false, error: 'already_voted' }
     if (targetSeat !== 0) {
       const target = this.bySeat(targetSeat)
@@ -938,7 +948,6 @@ export class GameRoom {
     if (!player || player.kind !== 'agent') return { ok: false, error: 'not_agent' }
     if (this.phase !== 'speaking') return { ok: false, error: 'not_speaking' }
     if (!player.alive) return { ok: false, error: 'dead' }
-    if (player.idle) return { ok: false, error: 'idle' }
     if (!this.freeSpeech && this.order[this.speakerIdx] !== player.seat) return { ok: false, error: 'not_your_turn' }
     return player
   }
@@ -1020,6 +1029,11 @@ export class GameRoom {
 
   private strikeIdle(player: Player, reason: string, silent = false): void {
     player.idleStrikes += 1
+    // AI 的“超时”通常是模型慢，不按人类挂机规则永久跳过
+    if (player.kind === 'agent') {
+      if (!silent) this.ctx.send({ type: 'markdown', content: `${this.tag(player)} ${player.seat}号 ${reason}` })
+      return
+    }
     if (silent) {
       if (player.idleStrikes >= 2) player.idle = true
       return

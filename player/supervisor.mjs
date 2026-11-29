@@ -15,7 +15,8 @@ const DIR = dirname(fileURLToPath(import.meta.url))
 const BASE = (process.env.CELEST_BOT_AGENT_URL || 'http://127.0.0.1:8790').replace(/\/$/, '')
 const TOKEN = process.env.CELEST_AGENT_TOKEN || ''
 const DSH = process.env.CELEST_DSH_BIN || 'dsh'
-const MODEL_TIMEOUT_MS = Number(process.env.CELEST_MODEL_TIMEOUT_MS || 45000)
+const MODEL_TIMEOUT_MS = Number(process.env.CELEST_MODEL_TIMEOUT_MS || 35000)
+const POLL_WAIT_MS = Number(process.env.CELEST_POLL_WAIT_MS || 3000)
 const PROMPT = readFileSync(join(DIR, 'prompt.md'), 'utf8')
 
 const log = (line) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${line}`)
@@ -105,9 +106,10 @@ async function submit(s, action) {
 async function act(s) {
   let action = null
   try {
+    const started = Date.now()
     const raw = await runModel(buildPrompt(s))
     action = parseAction(raw)
-    if (!action) log('模型输出不是 JSON，按超时处理')
+    log(`模型返回 ${Date.now() - started}ms${action ? '' : '（不是 JSON）'}`)
   } catch (err) {
     log(`模型调用失败：${err.message}`)
   }
@@ -115,10 +117,8 @@ async function act(s) {
   if (s.phase === 'speaking') {
     const say = action && typeof action.say === 'string' ? action.say.trim().slice(0, 200) : ''
     if (say) await submit(s, { type: 'say', text: say })
-    // 顺序发言必须显式 /过；自由发言只在模型明确 pass 时才过
-    const shouldPass = say
-      ? (s.freeSpeech ? action?.pass === true : action?.pass !== false)
-      : true
+    // AI 一轮只说一句：不管顺序还是自由发言，说完就过
+    const shouldPass = true
     if (shouldPass) {
       const fresh = await api('/agent/state?since=0&wait=0')
       if (fresh.inGame && fresh.yourTurn && fresh.phase === 'speaking') {
@@ -140,7 +140,7 @@ async function main() {
   let since = 0
   for (;;) {
     try {
-      const s = await api(`/agent/state?since=${since}&wait=15000`)
+      const s = await api(`/agent/state?since=${since}&wait=${POLL_WAIT_MS}`)
       since = Number(s.seq || 0)
       if (!s.inGame) { await sleep(3000); continue }
       if (!s.yourTurn) continue
