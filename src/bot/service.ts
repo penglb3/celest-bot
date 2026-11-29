@@ -206,6 +206,10 @@ export class UndercoverService implements AgentHost {
         this.hintTo(group, openid, '本群还没有开通 AI 玩家。', msgId)
         return
       }
+      if (openid !== room.hostOpenid) {
+        this.hintTo(group, openid, '只有房主能叫大肥鱼上车。', msgId)
+        return
+      }
       if (room.phase !== 'joining') {
         this.hintTo(group, openid, '只有加入阶段才能叫大肥鱼上车。', msgId)
         return
