@@ -1,5 +1,6 @@
 import { GameRoom, isPlaceholderName, type Button, type OutMessage, type RoomCtx } from '../core/room.ts'
 import { HELP_URL } from '../config.ts'
+import type { AgentHost } from '../agent/api.ts'
 import { splitMentions } from './text.ts'
 import type { QQApi, MessageBody } from '../qq/api.ts'
 import { buildKeyboard } from '../qq/keyboard.ts'
@@ -25,7 +26,7 @@ export interface ServiceOptions {
 const COMMANDS = ['谁是卧底', '加入', '退出', '开始', '结束', '过', '帮助', '发言记录', '补发身份'] as const
 
 /** 把网关事件翻译成房间动作，并把房间要发的东西按顺序发到群里 */
-export class UndercoverService {
+export class UndercoverService implements AgentHost {
   private readonly api: QQApi
   private readonly log: (line: string) => void
   private readonly rooms = new Map<string, GameRoom>()
@@ -35,6 +36,9 @@ export class UndercoverService {
   private readonly lastMsgId = new Map<string, string>()
   private readonly names = new Map<string, Map<string, string>>()
   private readonly groupModes = new Map<string, 'full' | 'at'>()
+  private readonly agentEnabled = process.env.CELEST_AGENT_ENABLED === '1'
+  private readonly agentName = process.env.CELEST_AGENT_NAME || '大肥鱼'
+  private readonly agentActionTimes: number[] = []
   private readonly memberNameCache = new Map<string, string>()
   private botOpenid = process.env.CELEST_BOT_OPENID ?? ''
   private readonly allowedGroups = new Set(
@@ -143,6 +147,10 @@ export class UndercoverService {
       const room = new GameRoom(group, this.makeCtx(group))
       this.rooms.set(group, room)
       room.open({ openid, nickname }, msgId)
+      if (this.agentEnabled) {
+        room.addAgent(this.agentName)
+        this.log(`已加入 AI 玩家：${this.agentName}`)
+      }
       return
     }
 
@@ -340,6 +348,60 @@ export class UndercoverService {
       replyTo,
       content: `<qqbot-at-user id="${openid}" /> ${content}`,
     }))
+  }
+
+  // ---------------------------------------------------------------- Agent API
+
+  private currentAgentRoom(): GameRoom | undefined {
+    for (const room of this.rooms.values()) {
+      if (room.phase !== 'ended' && room.agentPlayer) return room
+    }
+    return undefined
+  }
+
+  async state(since: number, waitMs: number): Promise<unknown> {
+    const deadline = Date.now() + Math.max(0, waitMs)
+    for (;;) {
+      const room = this.currentAgentRoom()
+      const snapshot = room
+        ? room.agentSnapshot()
+        : { inGame: false, seq: 0 }
+      const seq = Number((snapshot as { seq?: number }).seq ?? 0)
+      if (seq !== since || Date.now() >= deadline) return snapshot
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+  }
+
+  async act(body: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+    const now = Date.now()
+    while (this.agentActionTimes.length > 0 && now - (this.agentActionTimes[0] ?? 0) > 10_000) {
+      this.agentActionTimes.shift()
+    }
+    if (this.agentActionTimes.length >= 10) return { ok: false, error: 'rate_limited' }
+    this.agentActionTimes.push(now)
+
+    const room = this.currentAgentRoom()
+    if (!room) return { ok: false, error: 'not_in_game' }
+    const agent = room.agentPlayer
+    if (!agent) return { ok: false, error: 'no_agent' }
+    if (typeof body.expectSeq === 'number' && body.expectSeq !== room.seq) {
+      return { ok: false, error: 'stale_state' }
+    }
+
+    const type = String(body.type ?? '')
+    this.log(`AI 动作：${type}${type === 'vote' ? ` seat=${String(body.seat)}` : ''}`)
+    if (type === 'say') {
+      const text = typeof body.text === 'string' ? body.text : ''
+      return room.agentSay(agent.openid, text)
+    }
+    if (type === 'pass') return room.agentPass(agent.openid)
+    if (type === 'vote') {
+      const seat = Number(body.seat)
+      if (!Number.isInteger(seat)) return { ok: false, error: 'invalid_seat' }
+      return room.agentVote(agent.openid, seat)
+    }
+    if (type === 'abstain') return room.agentVote(agent.openid, 0)
+    return { ok: false, error: 'unknown_action' }
   }
 
   private allowed(group: string): boolean {

@@ -6,6 +6,7 @@ import { pickPair, themeName, THEMES, type WordPair } from './words.ts'
 import { HELP_URL } from '../config.ts'
 
 export type VoteMode = 'public' | 'hidden'
+export type PlayerKind = 'human' | 'agent'
 export type SpeakMode = 'sequential' | 'free'
 export type Phase = 'joining' | 'speaking' | 'voting' | 'ended'
 
@@ -19,6 +20,7 @@ export interface Settings {
 }
 
 export interface Player {
+  kind: PlayerKind
   openid: string
   nickname: string
   /** 1 起，按加入顺序 */
@@ -33,10 +35,13 @@ export interface Player {
   history: SpeechRecord[]
 }
 
+export type AgentResult = { ok: true } | { ok: false; error: string }
+
 export interface SpeechRecord {
   round: number
   /** 发言 / 自由发言 / 加时发言 / 投票 / 加时投票 */
   phase: string
+  seat: number
   text: string
 }
 
@@ -99,6 +104,12 @@ export class GameRoom {
   votes = new Map<number, number>() // voter seat -> target seat
   recentPairIds: number[] = []
   lastMsgId: string | undefined
+  /** 状态版本号：阶段/轮次/投票等变化时自增，供 Agent API 做幂等与长轮询 */
+  seq = 0
+  /** 当前阶段的截止时间（epoch ms），0 = 无 */
+  deadlineAt = 0
+  /** 公开发言流水（只有公开信息），给 AI 当上下文；结算清空 */
+  publicTranscript: SpeechRecord[] = []
 
   private readonly ctx: RoomCtx
   private readonly rng: () => number
@@ -117,6 +128,20 @@ export class GameRoom {
   }
 
   // ---------------------------------------------------------------- 开局与加入
+
+  private schedule(fn: () => void, ms: number): void {
+    this.deadlineAt = this.ctx.now() + ms
+    this.ctx.schedule(fn, ms)
+  }
+
+  private cancelTimer(): void {
+    this.deadlineAt = 0
+    this.ctx.cancel()
+  }
+
+  private bump(): void {
+    this.seq += 1
+  }
 
   private hint(openid: string, content: string, opts: { replyTo?: string; eventId?: string } = {}): void {
     this.ctx.send({ type: 'markdown', ...opts, content: `${AT(openid)} ${content}` })
@@ -157,6 +182,7 @@ export class GameRoom {
     }
     const player = this.makePlayer({ openid, nickname }, this.players.length + 1)
     this.players.push(player)
+    this.bump()
     // 拿不到昵称时直接用 @，避免出现「玩家0BDB」这种神秘 ID
     this.ctx.send({
       type: 'markdown',
@@ -266,7 +292,7 @@ export class GameRoom {
   }
 
   private armJoinTimer(): void {
-    this.ctx.schedule(() => this.onJoinTimeout(), JOIN_TIMEOUT_MS)
+    this.schedule(() => this.onJoinTimeout(), JOIN_TIMEOUT_MS)
   }
 
   private onJoinTimeout(): void {
@@ -281,7 +307,7 @@ export class GameRoom {
   // ---------------------------------------------------------------- 发身份与发言
 
   private startGame(): void {
-    this.ctx.cancel()
+    this.cancelTimer()
     this.pair = pickPair({ theme: this.settings.theme, avoid: this.recentPairIds, rng: this.rng })
     this.recentPairIds = [...this.recentPairIds.slice(-4), this.pair.id]
 
@@ -298,6 +324,7 @@ export class GameRoom {
 
     this.phase = 'speaking'
     this.round = 1
+    this.bump()
     this.sendIdentity()
     this.beginSpeak(this.aliveSeats(), this.settings.speakMode === 'free')
   }
@@ -316,12 +343,12 @@ export class GameRoom {
         `## 本局词组 #${pair.id}`,
         `${this.players.length} 人局 · **卧底 ${spyCount} 人**${this.settings.theme ? ` · 主题：${themeName(this.settings.theme) ?? this.settings.theme}` : ''}`,
         '',
-        ...this.players.map((p) => `${p.seat}号：${AT(p.openid)}`),
+        ...this.players.map((p) => `${p.seat}号：${this.tag(p)}`),
         '',
         '点自己编号的按钮看词，别人点不了你的按钮。',
       ].join('\n'),
       buttons: [
-        ...this.players.map((p, i) => ({
+        ...this.players.filter((p) => p.kind === 'human').map((p, i) => ({
           id: `id_${p.seat}`,
           label: String(p.seat),
           data: `id:${p.seat}`,
@@ -342,6 +369,7 @@ export class GameRoom {
     }
     this.phase = 'speaking'
     this.freeSpeech = free
+    this.bump()
     // 顺序发言每轮随机顺序，避免固定顺序被针对
     this.order = free ? seats : this.shuffleSeats(seats)
     this.speakerIdx = 0
@@ -354,7 +382,7 @@ export class GameRoom {
           `**${FREE_SPEAK_TIMEOUT_MS / 1000} 秒**内自由发言，说完 @机器人 /过；全部过完自动进入投票。`,
         ].join('\n'),
       })
-      this.ctx.schedule(() => this.onFreeSpeechTimeout(), FREE_SPEAK_TIMEOUT_MS)
+      this.schedule(() => this.onFreeSpeechTimeout(), FREE_SPEAK_TIMEOUT_MS)
       return
     }
     this.sendSpeakerPrompt()
@@ -373,10 +401,10 @@ export class GameRoom {
       content: [
         `## 第 ${this.round} 轮 · ${tag}`,
         '',
-        `${player.seat}号 ${AT(player.openid)} 请发言（${SPEAK_TIMEOUT_MS / 1000} 秒），说完 @机器人 /过`,
+        `${player.seat}号 ${this.tag(player)} 请发言（${SPEAK_TIMEOUT_MS / 1000} 秒），说完 @机器人 /过`,
       ].join('\n'),
     })
-    this.ctx.schedule(() => this.onSpeakerTimeout(player), SPEAK_TIMEOUT_MS)
+    this.schedule(() => this.onSpeakerTimeout(player), SPEAK_TIMEOUT_MS)
   }
 
   /** 任何一名成员的发言（全量消息模式下能收到），用于自由发言计数与挂机解除 */
@@ -402,7 +430,7 @@ export class GameRoom {
     this.ctx.send({
       type: 'markdown',
       replyTo,
-      content: `${AT(openid)} 请确认完成发言（发送 "@机器人 过" 可免确认）`,
+      content: `${this.tag(player)} 请确认完成发言（发送 "@机器人 过" 可免确认）`,
       buttons: [{ id: 'pass_confirm', label: '确认过', data: 'pass', allowed: [openid], visitedLabel: '已确认', style: 1 }],
     })
   }
@@ -421,6 +449,7 @@ export class GameRoom {
     }
     if (this.freeSpeech) {
       player.passed = true
+      this.bump()
       this.maybeFinishFreeSpeech()
       return
     }
@@ -462,9 +491,10 @@ export class GameRoom {
   // ---------------------------------------------------------------- 投票与结算
 
   beginVote(): void {
-    this.ctx.cancel()
+    this.cancelTimer()
     this.phase = 'voting'
     this.freeSpeech = false
+    this.bump()
     this.votes.clear()
     const candidates = this.isOvertime ? this.tieSeats : this.aliveSeats()
     const voters = this.players.filter((p) => p.alive && !p.idle).map((p) => p.openid)
@@ -482,7 +512,7 @@ export class GameRoom {
         '',
         ...candidates.map((seat) => {
           const p = this.bySeat(seat)
-          return `${seat}号：${p ? AT(p.openid) : `(${seat})`}`
+          return `${seat}号：${p ? this.tag(p) : `(${seat})`}`
         }),
         '',
         `点编号按钮投票，或点「弃票」（${VOTE_TIMEOUT_MS / 1000} 秒内，超时视为弃票）`,
@@ -507,7 +537,7 @@ export class GameRoom {
         },
       ],
     })
-    this.ctx.schedule(() => this.onVoteTimeout(), VOTE_TIMEOUT_MS)
+    this.schedule(() => this.onVoteTimeout(), VOTE_TIMEOUT_MS)
   }
 
   castVote(voterOpenid: string, targetSeat: number, eventId?: string): void {
@@ -541,6 +571,7 @@ export class GameRoom {
     }
     // 投票成功不回复任何消息：按钮的 visited_label 会变成「已投」，避免刷屏
     this.votes.set(voter.seat, targetSeat)
+    this.bump()
     const pending = this.players.filter((p) => p.alive && !p.idle && !this.votes.has(p.seat))
     if (pending.length === 0) this.settle()
   }
@@ -573,7 +604,7 @@ export class GameRoom {
   }
 
   private settle(abstainers: Player[] = []): void {
-    this.ctx.cancel()
+    this.cancelTimer()
     const head: string[] = []
     if (this.settings.voteMode === 'public' && this.votes.size > 0) {
       const lines = [...this.tally().entries()]
@@ -591,7 +622,7 @@ export class GameRoom {
     }
     const justIdle = abstainers.filter((p) => p.idle)
     if (justIdle.length > 0) {
-      head.push(`判定挂机：${justIdle.map((p) => `${p.seat}号 ${AT(p.openid)}`).join('、')}。后续跳过发言与投票直至有操作。`)
+      head.push(`判定挂机：${justIdle.map((p) => `${p.seat}号 ${this.tag(p)}`).join('、')}。后续跳过发言与投票直至有操作。`)
     }
 
     const compose = (tail: string): string =>
@@ -621,7 +652,7 @@ export class GameRoom {
       dead.alive = false
       this.ctx.send({
         type: 'markdown',
-        content: compose(`**${dead.seat}号 ${AT(dead.openid)} 得 ${max} 票，出局。**`),
+        content: compose(`**${dead.seat}号 ${this.tag(dead)} 得 ${max} 票，出局。**`),
       })
       this.isOvertime = false
       this.tieSeats = []
@@ -675,7 +706,8 @@ export class GameRoom {
 
   private finish(title: string): void {
     this.phase = 'ended'
-    this.ctx.cancel()
+    this.bump()
+    this.cancelTimer()
     this.clearHistories()
     const pair = this.pair
     this.ctx.send({
@@ -685,7 +717,7 @@ export class GameRoom {
         pair ? `词组 #${pair.id}` : '',
         '',
         ...this.players.map(
-          (p) => `${p.seat}号 ${AT(p.openid)} 词：${p.word}（${p.isSpy ? '卧底' : '平民'}）${p.alive ? '' : ' · 已出局'}`,
+          (p) => `${p.seat}号 ${this.tag(p)} 词：${p.word}（${p.isSpy ? '卧底' : '平民'}）${p.alive ? '' : ' · 已出局'}`,
         ),
       ].filter(Boolean).join('\n'),
     })
@@ -700,7 +732,7 @@ export class GameRoom {
     if (this.phase === 'ended') return
     if (this.phase === 'joining') {
       this.phase = 'ended'
-      this.ctx.cancel()
+      this.cancelTimer()
       this.ctx.send({ type: 'text', content: '房主结束了本局（游戏还没开始）。' })
       return
     }
@@ -717,6 +749,7 @@ export class GameRoom {
     if (!player) return
     const wasHost = openid === this.hostOpenid
     this.players = this.players.filter((p) => p.openid !== openid)
+    this.bump()
     this.players.forEach((p, i) => {
       p.seat = i + 1
     })
@@ -731,7 +764,7 @@ export class GameRoom {
         this.ctx.send({
           type: 'markdown',
           replyTo,
-          content: `房主 ${player.seat}号 退出，房主转给 ${AT(next.openid)}，配置按钮已更新。`,
+          content: `房主 ${player.seat}号 退出，房主转给 ${this.tag(next)}，配置按钮已更新。`,
           buttons: this.lobbyButtons(),
         })
         return
@@ -746,7 +779,8 @@ export class GameRoom {
 
   cancelGame(reason: string): void {
     this.phase = 'ended'
-    this.ctx.cancel()
+    this.bump()
+    this.cancelTimer()
     this.clearHistories()
     this.ctx.send({ type: 'text', content: reason })
   }
@@ -763,6 +797,7 @@ export class GameRoom {
       this.hint(openid, '你不在本局玩家中。', { replyTo })
       return
     }
+    if (player.kind === 'agent') return
     this.ctx.send({
       type: 'markdown',
       replyTo,
@@ -778,22 +813,142 @@ export class GameRoom {
     })
   }
 
+  // ---------------------------------------------------------------- AI 玩家
+
+  get agentPlayer(): Player | undefined {
+    return this.players.find((p) => p.kind === 'agent')
+  }
+
+  /** 开局阶段把 AI 玩家加进房间 */
+  addAgent(name: string): Player | null {
+    if (this.phase !== 'joining' || this.players.length >= MAX_PLAYERS) return null
+    const openid = `agent:${name}`
+    if (this.players.some((p) => p.openid === openid)) return null
+    const player = this.makePlayer({ openid, nickname: name }, this.players.length + 1, 'agent')
+    this.players.push(player)
+    this.armJoinTimer()
+    this.bump()
+    this.ctx.send({
+      type: 'markdown',
+      content: `${player.seat}号 ${player.nickname}（AI） 加入，当前 ${this.players.length} 人。`,
+    })
+    return player
+  }
+
+  agentSay(openid: string, text: string): AgentResult {
+    const player = this.checkAgentTurn(openid)
+    if ('error' in player) return player
+    const clean = sanitizeSpeech(text)
+    if (!clean) return { ok: false, error: 'empty_text' }
+    this.recordSpeech(openid, clean)
+    player.spoke = true
+    this.bump()
+    this.ctx.send({
+      type: 'markdown',
+      content: `${player.seat}号 ${player.nickname}（AI）：${clean}`,
+    })
+    return { ok: true }
+  }
+
+  agentPass(openid: string): AgentResult {
+    const player = this.checkAgentTurn(openid)
+    if ('error' in player) return player
+    this.pass(openid)
+    this.bump()
+    return { ok: true }
+  }
+
+  agentVote(openid: string, targetSeat: number): AgentResult {
+    if (this.phase !== 'voting') return { ok: false, error: 'not_voting' }
+    const player = this.byOpenid(openid)
+    if (!player || player.kind !== 'agent') return { ok: false, error: 'not_agent' }
+    if (!player.alive) return { ok: false, error: 'dead' }
+    if (player.idle) return { ok: false, error: 'idle' }
+    if (this.votes.has(player.seat)) return { ok: false, error: 'already_voted' }
+    if (targetSeat !== 0) {
+      const target = this.bySeat(targetSeat)
+      if (!target || !target.alive) return { ok: false, error: 'invalid_target' }
+      if (this.isOvertime && !this.tieSeats.includes(targetSeat)) return { ok: false, error: 'not_tie_candidate' }
+    }
+    this.castVote(openid, targetSeat)
+    return { ok: true }
+  }
+
+  /** 给 Agent API 的状态快照：只含公开信息 + 自己的词 */
+  agentSnapshot(): Record<string, unknown> {
+    const p = this.agentPlayer
+    if (!p) return { inGame: false, seq: this.seq }
+    const speaking = this.phase === 'speaking'
+    const voting = this.phase === 'voting'
+    const myTurn = speaking
+      ? (this.freeSpeech ? p.alive && !p.idle && !p.passed : this.order[this.speakerIdx] === p.seat)
+      : voting
+        ? (p.alive && !p.idle && !this.votes.has(p.seat))
+        : false
+    return {
+      inGame: this.phase !== 'ended',
+      seq: this.seq,
+      phase: this.phase,
+      round: this.round,
+      seat: p.seat,
+      name: p.nickname,
+      word: p.word,
+      alive: this.players.filter((x) => x.alive).map((x) => ({
+        seat: x.seat,
+        name: x.nickname,
+        self: x.seat === p.seat,
+      })),
+      yourTurn: myTurn,
+      freeSpeech: this.freeSpeech,
+      canSay: speaking && myTurn && p.alive,
+      canPass: speaking && myTurn,
+      canVote: voting && myTurn,
+      voteCandidates: voting ? (this.isOvertime ? [...this.tieSeats] : this.aliveSeats()) : [],
+      deadlineInMs: this.deadlineAt > 0 ? Math.max(0, this.deadlineAt - this.ctx.now()) : 0,
+      transcript: this.publicTranscript.slice(-60).map((r) => ({
+        round: r.round,
+        phase: r.phase,
+        seat: r.seat,
+        text: r.text,
+      })),
+    }
+  }
+
+  private checkAgentTurn(openid: string): Player | { ok: false; error: string } {
+    const player = this.byOpenid(openid)
+    if (!player || player.kind !== 'agent') return { ok: false, error: 'not_agent' }
+    if (this.phase !== 'speaking') return { ok: false, error: 'not_speaking' }
+    if (!player.alive) return { ok: false, error: 'dead' }
+    if (player.idle) return { ok: false, error: 'idle' }
+    if (!this.freeSpeech && this.order[this.speakerIdx] !== player.seat) return { ok: false, error: 'not_your_turn' }
+    return player
+  }
+
   /** 玩家发言后把占位昵称更正成真实群昵称（只影响后续消息） */
   rename(openid: string, nickname: string): void {
     const player = this.byOpenid(openid)
     if (player && nickname && player.nickname !== nickname) player.nickname = nickname
   }
 
-  /** 记录一条玩家发言（只在开启记录、且游戏进行中生效） */
+  /** 记录一条玩家发言：公开发言总是进 transcript（给 AI 当上下文），历史按房主开关决定是否存 */
   recordSpeech(openid: string, text: string): void {
-    if (!this.settings.recordHistory) return
     if (this.phase !== 'speaking' && this.phase !== 'voting') return
     const player = this.byOpenid(openid)
     if (!player || !player.alive) return
     const clean = normalizeSpeech(text)
     if (!clean) return
-    player.history.push({ round: this.round, phase: this.currentPhaseLabel(), text: clean.slice(0, 300) })
-    if (player.history.length > 100) player.history.shift()
+    const record: SpeechRecord = {
+      round: this.round,
+      phase: this.currentPhaseLabel(),
+      seat: player.seat,
+      text: clean.slice(0, 300),
+    }
+    this.publicTranscript.push(record)
+    if (this.publicTranscript.length > 200) this.publicTranscript.shift()
+    if (this.settings.recordHistory) {
+      player.history.push(record)
+      if (player.history.length > 100) player.history.shift()
+    }
   }
 
   private currentPhaseLabel(): string {
@@ -812,12 +967,19 @@ export class GameRoom {
 
   // ---------------------------------------------------------------- 工具
 
+  /** 群消息里对玩家的称呼：agent 不能 @（虚拟 openid），用“名字（AI）” */
+  private tag(player: Player): string {
+    return player.kind === 'agent' ? `${player.nickname}（AI）` : AT(player.openid)
+  }
+
   private nameOrAt(player: Player): string {
+    if (player.kind === 'agent') return `${player.nickname}（AI）`
     return isPlaceholderName(player.nickname) ? AT(player.openid) : player.nickname
   }
 
-  private makePlayer(host: { openid: string; nickname: string }, seat: number): Player {
+  private makePlayer(host: { openid: string; nickname: string }, seat: number, kind: PlayerKind = 'human'): Player {
     return {
+      kind,
       openid: host.openid,
       nickname: host.nickname || `玩家${seat}`,
       seat,
@@ -834,6 +996,7 @@ export class GameRoom {
 
   private clearHistories(): void {
     for (const p of this.players) p.history = []
+    this.publicTranscript = []
   }
 
   private strikeIdle(player: Player, reason: string, silent = false): void {
@@ -847,11 +1010,11 @@ export class GameRoom {
       player.idle = true
       this.ctx.send({
         type: 'markdown',
-        content: `${AT(player.openid)} ${player.seat}号 连续 ${player.idleStrikes} 次超时，视为挂机，后续跳过发言与投票直至有操作。`,
+        content: `${this.tag(player)} ${player.seat}号 连续 ${player.idleStrikes} 次超时，视为挂机，后续跳过发言与投票直至有操作。`,
       })
       return
     }
-    this.ctx.send({ type: 'markdown', content: `${AT(player.openid)} ${player.seat}号 ${reason}` })
+    this.ctx.send({ type: 'markdown', content: `${this.tag(player)} ${player.seat}号 ${reason}` })
   }
 
   /** 卧底人数只按规则自动：公开票型 5-7 人 2 个、8-10 人 3 个；隐藏票型 8-10 人 2 个 */
@@ -909,6 +1072,16 @@ export class GameRoom {
   get host(): Player | undefined {
     return this.byOpenid(this.hostOpenid)
   }
+}
+
+/** AI 发言不允许带 mention/按钮标签，防止注入 */
+function sanitizeSpeech(text: string): string {
+  return text
+    .replace(/<@!?[^>]*>/g, '')
+    .replace(/<qqbot-[^>]*>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200)
 }
 
 /** 表情/图片消息在 content 里是 <faceType=...> 之类的标记，展示时换成占位文本 */

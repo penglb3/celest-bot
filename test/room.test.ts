@@ -508,3 +508,66 @@ test('补发身份：开局前只提示，不发按钮', () => {
   room.reissueIdentity('u2', 'm-r')
   assert.match(ctx.markdowns().at(-1)?.content ?? '', /游戏还没开始/)
 })
+
+
+function setupAgent(n = 5): { ctx: FakeCtx; room: GameRoom } {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('ga', ctx, () => 0, (seats) => seats)
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  room.addAgent('大肥鱼') // 2 号
+  for (let i = 2; i <= n - 1; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
+  room.startByHost('u1', 'm-start')
+  return { ctx, room }
+}
+
+test('AI 玩家：自动入座、身份按钮只发给人类、名单里显示（AI）', () => {
+  const { ctx, room } = setupAgent(5)
+  const agent = room.agentPlayer
+  assert.ok(agent)
+  assert.equal(agent.seat, 2)
+  assert.equal(agent.kind, 'agent')
+  assert.deepEqual(agent.openid, 'agent:大肥鱼')
+
+  const identity = ctx.markdowns().find((m) => m.content.includes('本局词组'))
+  assert.ok(identity)
+  assert.equal(identity.buttons?.filter((b) => b.data?.startsWith('id:')).length, 4, '只有 4 个人类按钮')
+  assert.equal(identity.buttons?.some((b) => b.data === 'id:2'), false, 'AI 没有身份按钮')
+  assert.match(identity.content, /2号：大肥鱼（AI）/)
+})
+
+test('AI 玩家：只能在自己回合发言，发言会代发到群里并进 transcript', () => {
+  const { ctx, room } = setupAgent(5)
+  const agent = room.agentPlayer
+  assert.ok(agent)
+  assert.equal(room.agentSay(agent.openid, '我先说').ok, false)
+  assert.equal((room.agentSay(agent.openid, '我先说') as { error?: string }).error, 'not_your_turn')
+
+  room.pass('u1', 'm2')
+  const result = room.agentSay(agent.openid, '我觉得 4 号有点急<@123>')
+  assert.equal(result.ok, true)
+  const msg = ctx.markdowns().find((m) => m.content.includes('（AI）：'))
+  assert.match(msg?.content ?? '', /^2号 大肥鱼（AI）：我觉得 4 号有点急/)
+  assert.equal(msg?.content.includes('<@123>'), false, 'AI 发言里的 mention 标签会被清掉')
+  assert.equal(room.publicTranscript.at(-1)?.seat, 2)
+
+  assert.equal(room.agentPass(agent.openid).ok, true)
+  assert.equal(room.order[room.speakerIdx], 3)
+})
+
+test('AI 玩家：快照只给自己的词，投票/弃票可用', () => {
+  const { room } = setupAgent(5)
+  const agent = room.agentPlayer
+  assert.ok(agent)
+  passAll(room)
+  assert.equal(room.phase, 'voting')
+
+  const snap = room.agentSnapshot() as Record<string, unknown>
+  assert.equal(snap.word, agent.word)
+  assert.equal(snap.yourTurn, true)
+  assert.equal(Array.isArray(snap.voteCandidates), true)
+  assert.equal((snap.alive as Array<{ seat: number }>).length, 5)
+
+  assert.equal(room.agentVote(agent.openid, 0).ok, true)
+  assert.equal(room.votes.get(agent.seat), 0)
+  assert.equal((room.agentSnapshot() as Record<string, unknown>).yourTurn, false, '投完票就不再催')
+})

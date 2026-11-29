@@ -1,0 +1,19 @@
+[Unit]
+Description=celest undercover AI player
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=celest-player
+WorkingDirectory=/home/celest-player/player
+EnvironmentFile=/etc/celest-player/env
+ExecStart=/usr/bin/node /home/celest-player/player/supervisor.mjs
+Restart=always
+RestartSec=5
+# 不让 AI 的转录/日志进 systemd 之外的地方；需要排查时看 journalctl
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,6 @@
 # AI 玩家（大肥鱼 / DSH）接入设计
 
-> 状态：设计稿，未实现。目标读者：celest-bot 维护者。
+> 状态：M1/M2 已实现（bot 侧 Agent API + player 侧 supervisor），待联调。目标读者：celest-bot 维护者。
 > 相关：`src/core/room.ts`（状态机）、`src/bot/service.ts`（事件与发送）、`src/qq/*`（QQ I/O）。
 
 ## 1. 目标与约束

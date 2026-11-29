@@ -14,6 +14,7 @@ import process from 'node:process'
 import { QQApi } from './qq/api.ts'
 import { Gateway } from './qq/gateway.ts'
 import { UndercoverService } from './bot/service.ts'
+import { startAgentApi } from './agent/api.ts'
 
 const stamp = (): string => new Date().toISOString().slice(11, 19)
 const log = (line: string): void => console.log(`[${stamp()}] ${line}`)
@@ -56,6 +57,16 @@ const gateway = new Gateway(api, {
 
 log(`启动 celest-bot（appId=${appId}）`)
 void gateway.start()
+
+if (process.env.CELEST_AGENT_ENABLED === '1') {
+  const token = process.env.CELEST_AGENT_TOKEN || ''
+  if (!token) {
+    log('⚠ CELEST_AGENT_ENABLED=1 但缺少 CELEST_AGENT_TOKEN，Agent API 未启动')
+  } else {
+    const port = Number(process.env.CELEST_AGENT_PORT || 8790)
+    startAgentApi({ port, token, host: service, log })
+  }
+}
 
 const shutdown = (signal: string): void => {
   log(`收到 ${signal}，退出`)

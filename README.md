@@ -18,8 +18,10 @@ src/qq/api.ts          access_token、发消息、应答互动
 src/qq/gateway.ts      网关长连接（心跳 + 重连）
 src/qq/keyboard.ts     按钮 → 内联键盘（5 个一行）
 src/bot/service.ts     事件 → 房间动作 → 按序发送（被动优先、失败转主动）
+src/agent/api.ts       AI 玩家用的窄 HTTP 接口（127.0.0.1 + Bearer token）
 src/main.ts            入口
-test/room.test.ts      状态机单测
+player/                AI 玩家侧脚本（只拷贝这一目录，不含 bot 代码）
+test/                  状态机 / Agent API / 词库单测
 spike/                 能力验证探针（一次性工具）
 ```
 
@@ -84,6 +86,18 @@ node src/main.ts --env-file ../env-secrets.sh
 | `QQ_API_BASE` | 否 | 默认 `https://api.bot.qq.com` |
 | `CELEST_HELP_URL` | 否 | 「玩法」按钮跳转地址，默认指向腾讯文档帮助页 |
 | `CELEST_WORDS_FILE` | 否 | 词库路径，默认 `data/words.json` |
+| `CELEST_AGENT_ENABLED` | 否 | `1` 时每局自动带一个 AI 玩家，并启动 Agent API |
+| `CELEST_AGENT_NAME` | 否 | AI 玩家显示名，默认「大肥鱼」 |
+| `CELEST_AGENT_TOKEN` | 否 | Agent API 的 Bearer token（启用时必填） |
+| `CELEST_AGENT_PORT` | 否 | Agent API 端口，默认 8790，只绑 127.0.0.1 |
+
+## AI 玩家（可选）
+
+设计见 [docs/design-agent-player.md](docs/design-agent-player.md)。开启后，每局会自动加入一个名为「大肥鱼」的 AI 玩家：
+
+- AI 不连 QQ、不点按钮；它的词只通过 `GET /agent/state` 下发（只含自己的词），发言由 bot 代发为「3号 大肥鱼（AI）：…」；
+- 接口只绑 `127.0.0.1`，Bearer token 鉴权，带 `seq` 幂等；没有查询他人词的端点；
+- 玩家侧脚本在 [player/](player/)，只包含 `supervisor.mjs`、`prompt.md` 和 systemd 单元，不接触 bot 仓库与词库。
 
 ## 部署（systemd）
 
