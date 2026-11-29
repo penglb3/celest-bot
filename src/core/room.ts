@@ -2,6 +2,7 @@
  * 谁是卧底的纯状态机：不碰网络、不读真实时钟，所有 I/O 通过 RoomCtx 注入。
  * 这样单测可以用假时钟 + 收集消息，把平票/加时/挂机/胜负这些分支都跑一遍。
  */
+import { randomUUID } from 'node:crypto'
 import { pickPair, themeName, THEMES, type WordPair } from './words.ts'
 import { HELP_URL } from '../config.ts'
 
@@ -42,6 +43,8 @@ export interface SpeechRecord {
   /** 发言 / 自由发言 / 加时发言 / 投票 / 加时投票 */
   phase: string
   seat: number
+  /** 发言者的 member_openid（脱敏语境用） */
+  playerId: string
   text: string
 }
 
@@ -110,6 +113,10 @@ export class GameRoom {
   deadlineAt = 0
   /** 公开发言流水（只有公开信息），给 AI 当上下文；结算清空 */
   publicTranscript: SpeechRecord[] = []
+  gameId = randomUUID()
+  voteHistory: Array<{ round: number; voterSeat: number; targetSeat: number }> = []
+  deaths: Array<{ round: number; seat: number; votes: number; voters: number[] }> = []
+  result: string | null = null
 
   private readonly ctx: RoomCtx
   private readonly rng: () => number
@@ -324,6 +331,10 @@ export class GameRoom {
 
     this.phase = 'speaking'
     this.round = 1
+    this.gameId = randomUUID()
+    this.voteHistory = []
+    this.deaths = []
+    this.result = null
     this.bump()
     this.sendIdentity()
     this.beginSpeak(this.aliveSeats(), this.settings.speakMode === 'free')
@@ -581,6 +592,7 @@ export class GameRoom {
     }
     // 投票成功不回复任何消息：按钮的 visited_label 会变成「已投」，避免刷屏
     this.votes.set(voter.seat, targetSeat)
+    this.voteHistory.push({ round: this.round, voterSeat: voter.seat, targetSeat })
     this.bump()
     const pending = this.players.filter((p) => p.alive && !p.idle && !this.votes.has(p.seat))
     if (pending.length === 0) this.settle()
@@ -660,6 +672,12 @@ export class GameRoom {
       const dead = this.bySeat(deadSeat)
       if (!dead) return
       dead.alive = false
+      this.deaths.push({
+        round: this.round,
+        seat: dead.seat,
+        votes: max,
+        voters: [...this.votes.entries()].filter(([, target]) => target === dead.seat).map(([voter]) => voter),
+      })
       this.ctx.send({
         type: 'markdown',
         content: compose(`**${dead.seat}号 ${this.tag(dead)} 得 ${max} 票，出局。**`),
@@ -717,6 +735,7 @@ export class GameRoom {
 
   private finish(title: string): void {
     this.phase = 'ended'
+    this.result = title
     this.bump()
     this.cancelTimer()
     this.clearHistories()
@@ -790,6 +809,7 @@ export class GameRoom {
 
   cancelGame(reason: string): void {
     this.phase = 'ended'
+    this.result = reason
     this.bump()
     this.cancelTimer()
     this.clearHistories()
@@ -914,19 +934,30 @@ export class GameRoom {
       : voting
         ? (p.alive && !p.idle && !this.votes.has(p.seat))
         : false
+    const votesAgainstYou = this.settings.voteMode === 'public'
+      ? [...this.votes.entries()].filter(([, target]) => target === p.seat).map(([voter]) => voter)
+      : null
     return {
       inGame: this.phase !== 'ended',
       seq: this.seq,
+      gameId: this.gameId,
       phase: this.phase,
       round: this.round,
       seat: p.seat,
-      name: p.nickname,
       word: p.word,
       alive: this.players.filter((x) => x.alive).map((x) => ({
         seat: x.seat,
-        name: x.nickname,
+        id: x.openid,
         self: x.seat === p.seat,
       })),
+      deaths: this.deaths.map((d) => ({
+        round: d.round,
+        seat: d.seat,
+        votes: d.votes,
+        voters: d.voters.map((seat) => this.bySeat(seat)?.openid).filter(Boolean),
+      })),
+      votesAgainstYou,
+      yourVote: this.votes.get(p.seat) ?? null,
       yourTurn: myTurn,
       freeSpeech: this.freeSpeech,
       canSay: speaking && myTurn && p.alive,
@@ -940,6 +971,33 @@ export class GameRoom {
         seat: r.seat,
         text: r.text,
       })),
+    }
+  }
+
+  /** 一局结束后的完整复盘（脱敏：座位号 + member_openid，无昵称） */
+  recapSnapshot(): Record<string, unknown> {
+    return {
+      gameId: this.gameId,
+      result: this.result,
+      players: this.players.map((p) => ({
+        seat: p.seat,
+        id: p.openid,
+        word: p.word,
+        spy: p.isSpy,
+        alive: p.alive,
+      })),
+      deaths: this.deaths.map((d) => ({
+        round: d.round,
+        seat: d.seat,
+        votes: d.votes,
+        voters: d.voters.map((seat) => this.bySeat(seat)?.openid).filter(Boolean),
+      })),
+      votes: this.voteHistory.map((v) => ({
+        round: v.round,
+        voter: this.bySeat(v.voterSeat)?.openid,
+        target: this.bySeat(v.targetSeat)?.openid,
+      })),
+      transcript: this.publicTranscript,
     }
   }
 
@@ -969,6 +1027,7 @@ export class GameRoom {
       round: this.round,
       phase: this.currentPhaseLabel(),
       seat: player.seat,
+      playerId: player.openid,
       text: clean.slice(0, 300),
     }
     this.publicTranscript.push(record)

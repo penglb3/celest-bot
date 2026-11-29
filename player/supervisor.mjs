@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 /**
- * celest-player 的 supervisor：轮询 celest-bot 的 Agent API，轮到自己时调一次
- * `dsh --profile headless`，解析 JSON 后把动作提交回去。
+ * celest-player 的 supervisor：
+ *  - 每局复用同一个 DSH session（--session-id），保留上下文，支持后续闲聊；
+ *  - 轮到自己时调一次 headless，解析 JSON 后提交动作；
+ *  - 一局结束后用同一 session 做 recap，把经验写进 memory.md，供下一局使用。
  *
  * 只依赖 Node 24 内置能力；不读取 celest-bot 仓库、不接触词库。
  */
 import process from 'node:process'
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,6 +20,10 @@ const DSH = process.env.CELEST_DSH_BIN || 'dsh'
 const MODEL_TIMEOUT_MS = Number(process.env.CELEST_MODEL_TIMEOUT_MS || 35000)
 const POLL_WAIT_MS = Number(process.env.CELEST_POLL_WAIT_MS || 3000)
 const PROMPT = readFileSync(join(DIR, 'prompt.md'), 'utf8')
+const RECAP_PROMPT = readFileSync(join(DIR, 'recap.md'), 'utf8')
+const MEMORY_FILE = join(DIR, 'memory.md')
+const STATE_FILE = join(DIR, '.player-state.json')
+const MEMORY_MAX = 8000
 
 const log = (line) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${line}`)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -25,6 +31,33 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 if (!TOKEN) {
   console.error('缺少 CELEST_AGENT_TOKEN')
   process.exit(1)
+}
+
+function readJson(file, fallback) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return fallback
+  }
+}
+
+const saved = readJson(STATE_FILE, {})
+let lastRecapGameId = saved.lastRecapGameId || null
+let sessionId = null
+let gameId = null
+let memory = readMemory()
+
+function readMemory() {
+  try {
+    return readFileSync(MEMORY_FILE, 'utf8').slice(-MEMORY_MAX)
+  } catch {
+    return ''
+  }
+}
+
+function writeMemory(text) {
+  memory = text.slice(-MEMORY_MAX)
+  writeFileSync(MEMORY_FILE, memory)
 }
 
 async function api(path, init = {}) {
@@ -44,13 +77,13 @@ async function api(path, init = {}) {
   return json
 }
 
-function runModel(prompt) {
+/** 跑一次 headless；返回 { text, sessionId, usage } */
+function runModel(prompt, useSession) {
   return new Promise((resolve, reject) => {
-    const child = spawn(DSH, ['--profile', 'headless', '--approval-policy', 'never', '-'], {
-      cwd: DIR,
-      env: process.env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
+    const args = ['--profile', 'headless', '--approval-policy', 'never', '--json']
+    if (useSession) args.push('--session-id', useSession)
+    args.push('-')
+    const child = spawn(DSH, args, { cwd: DIR, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] })
     let out = ''
     let err = ''
     const timer = setTimeout(() => {
@@ -62,8 +95,22 @@ function runModel(prompt) {
     child.on('error', (e) => { clearTimeout(timer); reject(e) })
     child.on('close', (code) => {
       clearTimeout(timer)
-      if (code !== 0) reject(new Error(`dsh exit ${code}: ${err.slice(-400)}`))
-      else resolve(out)
+      let sid = null
+      let text = null
+      let usage = null
+      for (const line of out.split('\n')) {
+        if (!line.trim()) continue
+        let ev
+        try { ev = JSON.parse(line) } catch { continue }
+        if (ev.type === 'session' && ev.sessionId) sid = ev.sessionId
+        if (ev.type === 'final') { text = ev.text ?? ''; sid = ev.sessionId || sid }
+        if (ev.usage) usage = ev.usage
+      }
+      if (code !== 0 || text === null) {
+        reject(new Error(`dsh exit ${code}: ${(err || out).slice(-400)}`))
+        return
+      }
+      resolve({ text, sessionId: sid, usage })
     })
     child.stdin.end(prompt)
   })
@@ -77,38 +124,56 @@ function parseAction(raw) {
   try { return JSON.parse(text.slice(start, end + 1)) } catch { return null }
 }
 
+function fmtId(id) {
+  return id ? String(id) : '(unknown)'
+}
+
 function buildPrompt(s) {
   const transcript = (s.transcript || [])
-    .map((r) => `${r.seat}号（第${r.round}轮 ${r.phase}）：${r.text}`)
+    .map((r) => `${r.seat}号[${fmtId(r.playerId)}]（第${r.round}轮 ${r.phase}）：${r.text}`)
     .join('\n') || '（还没有人发言）'
   const alive = (s.alive || [])
-    .map((a) => `${a.seat}号 ${a.name}${a.self ? '（你）' : ''}`)
+    .map((a) => `${a.seat}号[${fmtId(a.id)}]${a.self ? '（你）' : ''}`)
     .join('、')
+  const deaths = (s.deaths || [])
+    .map((d) => `第${d.round}轮 ${d.seat}号出局（${d.votes}票）`)
+    .join('；') || '暂无'
   const rules = s.phase === 'speaking'
-    ? '现在轮到你发言。用一句话描述你的词；顺序发言下说“说完”我会帮你 /过。'
+    ? '现在轮到你发言。用一句话描述你的词；系统会自动帮你 /过。'
     : '现在是投票阶段。从候选人里选一个座位号，或者弃票。'
+  const memoryBlock = memory.trim()
+    ? `以下是你之前几局总结的经验（可能过时，自行判断）：\n<memory>\n${memory}\n</memory>`
+    : '你还没有历史经验。'
   return PROMPT
     .replaceAll('{{seat}}', String(s.seat))
     .replaceAll('{{word}}', String(s.word))
     .replaceAll('{{round}}', String(s.round))
     .replaceAll('{{phase}}', String(s.phase))
     .replaceAll('{{alive}}', alive)
+    .replaceAll('{{deaths}}', deaths)
     .replaceAll('{{transcript}}', transcript)
     .replaceAll('{{rules}}', rules)
     .replaceAll('{{candidates}}', (s.voteCandidates || []).join('、'))
+    .replaceAll('{{memory}}', memoryBlock)
 }
 
 async function submit(s, action) {
-  const body = { expectSeq: s.seq, ...action }
-  return api('/agent/act', { method: 'POST', body: JSON.stringify(body) })
+  return api('/agent/act', {
+    method: 'POST',
+    body: JSON.stringify({ expectSeq: s.seq, ...action }),
+  })
 }
 
 async function act(s) {
   let action = null
   try {
     const started = Date.now()
-    const raw = await runModel(buildPrompt(s))
-    action = parseAction(raw)
+    const res = await runModel(buildPrompt(s), sessionId)
+    if (!sessionId && res.sessionId) {
+      sessionId = res.sessionId
+      log(`新 session：${sessionId}`)
+    }
+    action = parseAction(res.text)
     log(`模型返回 ${Date.now() - started}ms${action ? '' : '（不是 JSON）'}`)
   } catch (err) {
     log(`模型调用失败：${err.message}`)
@@ -117,13 +182,10 @@ async function act(s) {
   if (s.phase === 'speaking') {
     const say = action && typeof action.say === 'string' ? action.say.trim().slice(0, 200) : ''
     if (say) await submit(s, { type: 'say', text: say })
-    // AI 一轮只说一句：不管顺序还是自由发言，说完就过
-    const shouldPass = true
-    if (shouldPass) {
-      const fresh = await api('/agent/state?since=0&wait=0')
-      if (fresh.inGame && fresh.yourTurn && fresh.phase === 'speaking') {
-        await submit(fresh, { type: 'pass' })
-      }
+    // 一轮只说一句，说完就过
+    const fresh = await api('/agent/state?since=0&wait=0')
+    if (fresh.inGame && fresh.yourTurn && fresh.phase === 'speaking') {
+      await submit(fresh, { type: 'pass' })
     }
     return
   }
@@ -135,6 +197,34 @@ async function act(s) {
   }
 }
 
+async function recap(game) {
+  const prompt = RECAP_PROMPT
+    .replaceAll('{{result}}', String(game.result ?? ''))
+    .replaceAll('{{game}}', JSON.stringify(game, null, 2))
+    .replaceAll('{{memory}}', memory.trim() || '（暂无）')
+  try {
+    const res = await runModel(prompt, sessionId)
+    if (!sessionId && res.sessionId) sessionId = res.sessionId
+    const parsed = parseAction(res.text)
+    const lessons = Array.isArray(parsed?.lessons) ? parsed.lessons.filter((x) => typeof x === 'string') : []
+    if (lessons.length > 0) {
+      const block = `\n## 第 ${game.gameId?.slice(0, 8) ?? '?'} 局（${game.result ?? ''}）\n` +
+        lessons.slice(0, 3).map((x) => `- ${x}`).join('\n') + '\n'
+      writeMemory(memory + block)
+      log(`recap 完成，新增 ${lessons.length} 条经验`)
+    } else {
+      log('recap 没有产出有效经验')
+    }
+  } catch (err) {
+    log(`recap 失败：${err.message}`)
+  } finally {
+    lastRecapGameId = String(game.gameId ?? '')
+    writeFileSync(STATE_FILE, JSON.stringify({ lastRecapGameId }))
+    sessionId = null
+    gameId = null
+  }
+}
+
 async function main() {
   log(`supervisor 启动：${BASE}`)
   let since = 0
@@ -142,7 +232,24 @@ async function main() {
     try {
       const s = await api(`/agent/state?since=${since}&wait=${POLL_WAIT_MS}`)
       since = Number(s.seq || 0)
-      if (!s.inGame) { await sleep(3000); continue }
+
+      if (!s.inGame) {
+        if (s.lastGame && String(s.lastGame.gameId) !== lastRecapGameId) {
+          log(`开始复盘：${s.lastGame.gameId}`)
+          await recap(s.lastGame)
+        } else {
+          await sleep(3000)
+        }
+        continue
+      }
+
+      if (s.gameId && s.gameId !== gameId) {
+        gameId = String(s.gameId)
+        sessionId = null
+        memory = readMemory()
+        log(`新的一局：${gameId}`)
+      }
+
       if (!s.yourTurn) continue
       log(`轮到我：${s.phase} 第${s.round}轮（${s.seat}号）`)
       await act(s)

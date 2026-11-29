@@ -44,6 +44,8 @@ export class UndercoverService implements AgentHost {
     (process.env.CELEST_AGENT_GROUPS ?? '').split(/[\s,;]+/).filter(Boolean),
   )
   private readonly agentActionTimes: number[] = []
+  /** 上一局结束后的复盘数据，等 AI 取走；新一局开始时清空 */
+  private agentRecap: { seq: number; game: Record<string, unknown> } | null = null
   private readonly memberNameCache = new Map<string, string>()
   private botOpenid = process.env.CELEST_BOT_OPENID ?? ''
   private readonly allowedGroups = new Set(
@@ -150,6 +152,7 @@ export class UndercoverService implements AgentHost {
         return
       }
       const room = new GameRoom(group, this.makeCtx(group))
+      this.agentRecap = null
       this.rooms.set(group, room)
       room.open({ openid, nickname }, msgId)
       return
@@ -240,6 +243,7 @@ export class UndercoverService implements AgentHost {
         this.hintTo(group, openid, '房间满了，大肥鱼上不了车。', msgId)
         return
       }
+      this.agentRecap = null
       this.log(`AI 玩家加入：${this.agentName}（${mask(group)}）`)
       return
     }
@@ -414,9 +418,12 @@ export class UndercoverService implements AgentHost {
     const deadline = Date.now() + Math.max(0, waitMs)
     for (;;) {
       const room = this.currentAgentRoom()
-      const snapshot = room
-        ? room.agentSnapshot()
-        : { inGame: false, seq: 0 }
+      if (!room) {
+        return this.agentRecap
+          ? { inGame: false, seq: this.agentRecap.seq, lastGame: this.agentRecap.game }
+          : { inGame: false, seq: 0 }
+      }
+      const snapshot = room.agentSnapshot()
       const seq = Number((snapshot as { seq?: number }).seq ?? 0)
       if (seq !== since || Date.now() >= deadline) return snapshot
       await new Promise((resolve) => setTimeout(resolve, 200))
@@ -462,6 +469,9 @@ export class UndercoverService implements AgentHost {
   private cleanupIfEnded(group: string): void {
     const room = this.rooms.get(group)
     if (room && room.phase === 'ended') {
+      if (room.agentPlayer) {
+        this.agentRecap = { seq: room.seq, game: room.recapSnapshot() }
+      }
       this.timers.delete(group)
       this.rooms.delete(group)
     }

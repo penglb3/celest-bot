@@ -616,3 +616,21 @@ test('过按钮带轮次：过期按钮不会误跳过，成功有回执', () =>
   assert.equal(room.speakerIdx, 1, '当前轮次按钮生效')
   assert.match(ctx.lastText(), /已确认跳过发言/)
 })
+
+
+test('AI 复盘数据：含所有人的词/身份、投票与出局记录，且不含昵称', () => {
+  const { room } = setupAgent(5)
+  passAll(room)
+  voteAll(room, 2)
+  const recap = room.recapSnapshot() as Record<string, unknown>
+  const players = recap.players as Array<Record<string, unknown>>
+  assert.equal(players.length, 5)
+  assert.ok(players.every((p) => typeof p.id === 'string' && typeof p.word === 'string'))
+  assert.equal(JSON.stringify(recap).includes('玩家'), false, '复盘里不应出现昵称')
+  const votes = recap.votes as Array<Record<string, unknown>>
+  assert.ok(votes.length >= 5)
+  assert.equal(votes[0]?.voter, 'u1')
+  const deaths = recap.deaths as Array<Record<string, unknown>>
+  assert.equal(deaths.length, 1)
+  assert.equal(deaths[0]?.seat, 2)
+})
