@@ -426,7 +426,8 @@ export class UndercoverService implements AgentHost {
       const snapshot = room.agentSnapshot()
       const seq = Number((snapshot as { seq?: number }).seq ?? 0)
       if (seq !== since || Date.now() >= deadline) return snapshot
-      await new Promise((resolve) => setTimeout(resolve, 200))
+      // 本地长轮询：50ms 检查一次，状态一变立刻返回
+      await new Promise((resolve) => setTimeout(resolve, 50))
     }
   }
 
