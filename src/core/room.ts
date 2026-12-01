@@ -952,6 +952,8 @@ export class GameRoom {
       seq: this.seq,
       gameId: this.gameId,
       phase: this.phase,
+      voteMode: this.settings.voteMode,
+      speakMode: this.settings.speakMode,
       round: this.round,
       seat: p.seat,
       word: p.word,
@@ -989,6 +991,8 @@ export class GameRoom {
     return {
       gameId: this.gameId,
       result: this.result,
+      voteMode: this.settings.voteMode,
+      speakMode: this.settings.speakMode,
       players: this.players.map((p) => ({
         seat: p.seat,
         id: p.openid,

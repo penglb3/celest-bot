@@ -172,6 +172,12 @@ function buildPrompt(s) {
   const deaths = (s.deaths || [])
     .map((d) => `第${d.round}轮 ${d.seat}号出局（${d.votes}票）`)
     .join('；') || '暂无'
+  const voteMode = s.voteMode === 'public' ? '公开票型' : s.voteMode === 'hidden' ? '隐藏票型' : '未知票型'
+  const voteHint = s.voteMode === 'public'
+    ? '公开票型：结算会公布谁投给了谁，投票时要考虑别人会如何解读你的票，以及票型会暴露什么阵营信息。'
+    : s.voteMode === 'hidden'
+      ? '隐藏票型：不公布票数和票型，可以更自由地按自己的判断投票，不必担心票型暴露。'
+      : ''
   const rules = s.phase === 'speaking'
     ? '现在轮到你发言。用一句话描述你的词；系统会自动帮你 /过。'
     : '现在是投票阶段。从候选人里选一个座位号，或者弃票。'
@@ -188,6 +194,8 @@ function buildPrompt(s) {
     .replaceAll('{{transcript}}', transcript)
     .replaceAll('{{rules}}', rules)
     .replaceAll('{{candidates}}', (s.voteCandidates || []).join('、'))
+    .replaceAll('{{voteMode}}', voteMode)
+    .replaceAll('{{voteHint}}', voteHint)
     .replaceAll('{{memory}}', memoryBlock)
 }
 

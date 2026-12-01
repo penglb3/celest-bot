@@ -562,6 +562,7 @@ test('AI 玩家：快照只给自己的词，投票/弃票可用', () => {
 
   const snap = room.agentSnapshot() as Record<string, unknown>
   assert.equal(snap.word, agent.word)
+  assert.equal(snap.voteMode, 'public')
   assert.equal(snap.yourTurn, true)
   assert.equal(Array.isArray(snap.voteCandidates), true)
   assert.equal((snap.alive as Array<{ seat: number }>).length, 5)
