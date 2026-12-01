@@ -45,6 +45,7 @@ const saved = readJson(STATE_FILE, {})
 let lastRecapGameId = saved.lastRecapGameId || null
 let sessionId = null
 let gameId = null
+let seenTranscript = 0
 let memory = readMemory()
 
 function readMemory() {
@@ -129,9 +130,12 @@ function fmtId(id) {
 }
 
 function buildPrompt(s) {
-  const transcript = (s.transcript || [])
+  const all = s.transcript || []
+  // 有 session 时只喂“上次之后的新发言”，避免 prompt 越滚越大
+  const fresh = sessionId ? all.slice(seenTranscript) : all
+  const transcript = fresh
     .map((r) => `${r.seat}号[${fmtId(r.playerId)}]（第${r.round}轮 ${r.phase}）：${r.text}`)
-    .join('\n') || '（还没有人发言）'
+    .join('\n') || '（没有新的公开发言）'
   const alive = (s.alive || [])
     .map((a) => `${a.seat}号[${fmtId(a.id)}]${a.self ? '（你）' : ''}`)
     .join('、')
@@ -141,9 +145,9 @@ function buildPrompt(s) {
   const rules = s.phase === 'speaking'
     ? '现在轮到你发言。用一句话描述你的词；系统会自动帮你 /过。'
     : '现在是投票阶段。从候选人里选一个座位号，或者弃票。'
-  const memoryBlock = memory.trim()
+  const memoryBlock = !sessionId && memory.trim()
     ? `以下是你之前几局总结的经验（可能过时，自行判断）：\n<memory>\n${memory}\n</memory>`
-    : '你还没有历史经验。'
+    : ''
   return PROMPT
     .replaceAll('{{seat}}', String(s.seat))
     .replaceAll('{{word}}', String(s.word))
@@ -158,10 +162,19 @@ function buildPrompt(s) {
 }
 
 async function submit(s, action) {
-  return api('/agent/act', {
+  const send = (state) => api('/agent/act', {
     method: 'POST',
-    body: JSON.stringify({ expectSeq: s.seq, ...action }),
-  })
+    body: JSON.stringify({ expectSeq: state.seq, ...action }),
+  }).then((r) => r)
+  try {
+    return await send(s)
+  } catch (err) {
+    // 状态在模型思考期间变了（别人投票/超时），换最新 seq 重试一次
+    if (!String(err.message).includes('409')) throw err
+    const fresh = await api('/agent/state?since=0&wait=0')
+    if (!fresh.inGame) throw err
+    return send(fresh)
+  }
 }
 
 async function act(s) {
@@ -173,16 +186,17 @@ async function act(s) {
       sessionId = res.sessionId
       log(`新 session：${sessionId}`)
     }
+    seenTranscript = (s.transcript || []).length
     action = parseAction(res.text)
     log(`模型返回 ${Date.now() - started}ms${action ? '' : '（不是 JSON）'}`)
   } catch (err) {
     log(`模型调用失败：${err.message}`)
   }
 
+  // 模型超时/出错时立刻用最新状态做保底动作，不再重试模型，避免拖过 60 秒窗口
   if (s.phase === 'speaking') {
     const say = action && typeof action.say === 'string' ? action.say.trim().slice(0, 200) : ''
     if (say) await submit(s, { type: 'say', text: say })
-    // 一轮只说一句，说完就过
     const fresh = await api('/agent/state?since=0&wait=0')
     if (fresh.inGame && fresh.yourTurn && fresh.phase === 'speaking') {
       await submit(fresh, { type: 'pass' })
@@ -192,8 +206,14 @@ async function act(s) {
 
   if (s.phase === 'voting') {
     const vote = action && Number.isInteger(action.vote) ? action.vote : null
-    if (vote !== null) await submit(s, { type: 'vote', seat: vote })
-    else await submit(s, { type: 'abstain' })
+    if (vote !== null) {
+      await submit(s, { type: 'vote', seat: vote })
+      return
+    }
+    const fresh = await api('/agent/state?since=0&wait=0')
+    if (fresh.inGame && fresh.yourTurn && fresh.phase === 'voting') {
+      await submit(fresh, { type: 'abstain' })
+    }
   }
 }
 
@@ -246,6 +266,7 @@ async function main() {
       if (s.gameId && s.gameId !== gameId) {
         gameId = String(s.gameId)
         sessionId = null
+        seenTranscript = 0
         memory = readMemory()
         log(`新的一局：${gameId}`)
       }

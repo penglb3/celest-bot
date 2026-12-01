@@ -438,7 +438,13 @@ export class GameRoom {
     if (this.phase !== 'speaking') return
     const player = this.byOpenid(openid)
     if (!player || !player.alive || player.idle) return
-    if (!this.freeSpeech && this.order[this.speakerIdx] !== player.seat) return
+    if (!this.freeSpeech) {
+      const current = this.order[this.speakerIdx]
+      if (current !== player.seat) {
+        this.hint(openid, `还没轮到你，现在是 ${current ?? '?'}号。`, { replyTo })
+        return
+      }
+    }
     this.ctx.send({
       type: 'markdown',
       replyTo,
@@ -447,15 +453,19 @@ export class GameRoom {
     })
   }
 
-  confirmPass(openid: string, roundToken: string, eventId?: string): void {
-    if (this.phase !== 'speaking' || Number(roundToken) !== this.round) {
-      this.hint(openid, '这个确认按钮已经过期了，重新发 @机器人 过 就行。', { eventId })
+  confirmPass(openid: string, _roundToken: string, eventId?: string): void {
+    if (this.phase !== 'speaking') {
+      this.hint(openid, '现在不是发言阶段。', { eventId })
       return
     }
     const player = this.byOpenid(openid)
     if (!player) return
+    const beforeIdx = this.speakerIdx
+    const beforePassed = player.passed
     this.pass(openid, undefined, eventId)
-    if (this.phase === 'speaking' || this.phase === 'voting') {
+    // 只有真的生效（推进了顺序 / 标记为已过）才回执；没生效时 pass() 自己会提示
+    const advanced = this.freeSpeech ? (player.passed && !beforePassed) : this.speakerIdx !== beforeIdx
+    if (advanced) {
       this.ctx.send({ type: 'text', content: `${player.seat}号 已确认跳过发言。` })
     }
   }

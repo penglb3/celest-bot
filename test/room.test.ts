@@ -354,9 +354,8 @@ test('玩家发言后昵称从占位名更正为真实昵称', () => {
 
 test('未 @ 的「过」发确认按钮，点确认后进入下一位', () => {
   const { ctx, room } = setup(4)
-  const before = ctx.messages.length
   room.promptPass('u2', 'm0')
-  assert.equal(ctx.messages.length, before, '顺序发言时非当前发言者说「过」不应有反应')
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /还没轮到你/, '非当前发言者说「过」要明确提示')
 
   room.promptPass('u1', 'm1')
   const prompt = ctx.markdowns().at(-1)
@@ -605,16 +604,16 @@ test('开局后不能踢出 AI 玩家', () => {
 })
 
 
-test('过按钮带轮次：过期按钮不会误跳过，成功有回执', () => {
+test('确认过：旧按钮也能生效；非当前发言者会收到提示', () => {
   const { ctx, room } = setup(4)
   room.promptPass('u1', 'm1')
   room.confirmPass('u1', '999', 'ev')
-  assert.equal(room.speakerIdx, 0, '过期按钮不应生效')
-  assert.match(ctx.markdowns().at(-1)?.content ?? '', /已经过期/)
-
-  room.confirmPass('u1', '1', 'ev')
-  assert.equal(room.speakerIdx, 1, '当前轮次按钮生效')
+  assert.equal(room.speakerIdx, 1, '只要轮到本人，旧按钮也生效')
   assert.match(ctx.lastText(), /已确认跳过发言/)
+
+  room.promptPass('u1', 'm2')
+  assert.equal(room.speakerIdx, 1, '还没轮到 u1，不应推进')
+  assert.match(ctx.markdowns().at(-1)?.content ?? '', /还没轮到你/)
 })
 
 

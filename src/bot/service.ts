@@ -442,10 +442,6 @@ export class UndercoverService implements AgentHost {
     if (!room) return { ok: false, error: 'not_in_game' }
     const agent = room.agentPlayer
     if (!agent) return { ok: false, error: 'no_agent' }
-    if (typeof body.expectSeq === 'number' && body.expectSeq !== room.seq) {
-      return { ok: false, error: 'stale_state' }
-    }
-
     const type = String(body.type ?? '')
     this.log(`AI 动作：${type}${type === 'vote' ? ` seat=${String(body.seat)}` : ''}`)
     if (type === 'say') {
