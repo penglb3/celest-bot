@@ -3,14 +3,15 @@
  * celest-player 的 supervisor：
  *  - 每局复用同一个 DSH session（--session-id），保留上下文，支持后续闲聊；
  *  - 轮到自己时调一次 headless，解析 JSON 后提交动作；
- *  - 一局结束后用同一 session 做 recap，把经验写进 memory.md，供下一局使用。
+ *  - 一局结束后只把脱敏复盘落盘；每天 00:30（北京时间）批量复盘当天所有对局，
+ *    把多局里反复出现的规律合并进 memory.md，避免单局过拟合。
  *
  * 只依赖 Node 24 内置能力；不读取 celest-bot 仓库、不接触词库。
  */
 import process from 'node:process'
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const DIR = dirname(fileURLToPath(import.meta.url))
@@ -20,10 +21,14 @@ const DSH = process.env.CELEST_DSH_BIN || 'dsh'
 const MODEL_TIMEOUT_MS = Number(process.env.CELEST_MODEL_TIMEOUT_MS || 40000)
 const POLL_WAIT_MS = Number(process.env.CELEST_POLL_WAIT_MS || 1000)
 const PROMPT = readFileSync(join(DIR, 'prompt.md'), 'utf8')
-const RECAP_PROMPT = readFileSync(join(DIR, 'recap.md'), 'utf8')
+const DAILY_RECAP_PROMPT = readFileSync(join(DIR, 'daily-recap.md'), 'utf8')
 const MEMORY_FILE = join(DIR, 'memory.md')
 const STATE_FILE = join(DIR, '.player-state.json')
+const GAMES_DIR = join(DIR, 'games')
 const MEMORY_MAX = 8000
+const TZ = 'Asia/Shanghai'
+const DAILY_HOUR = 0
+const DAILY_MINUTE = 30
 
 const log = (line) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${line}`)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -42,7 +47,9 @@ function readJson(file, fallback) {
 }
 
 const saved = readJson(STATE_FILE, {})
-let lastRecapGameId = saved.lastRecapGameId || null
+let lastSavedGameId = saved.lastSavedGameId || saved.lastRecapGameId || null
+let lastDailyRecapDate = saved.lastDailyRecapDate || null
+let lastDailyAttemptAt = 0
 let sessionId = null
 let gameId = null
 let seenTranscript = 0
@@ -58,7 +65,30 @@ function readMemory() {
 
 function writeMemory(text) {
   memory = text.slice(-MEMORY_MAX)
-  writeFileSync(MEMORY_FILE, memory)
+  writeFileSync(MEMORY_FILE, memory, { mode: 0o600 })
+}
+
+function persistState() {
+  writeFileSync(STATE_FILE, JSON.stringify({ lastSavedGameId, lastDailyRecapDate }), { mode: 0o600 })
+}
+
+/** 北京时间 */
+function localParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date)
+  const get = (type) => parts.find((p) => p.type === type)?.value ?? '00'
+  return {
+    date: `${get('year')}-${get('month')}-${get('day')}`,
+    hour: Number(get('hour')),
+    minute: Number(get('minute')),
+  }
 }
 
 async function api(path, init = {}) {
@@ -217,31 +247,73 @@ async function act(s) {
   }
 }
 
-async function recap(game) {
-  const prompt = RECAP_PROMPT
-    .replaceAll('{{result}}', String(game.result ?? ''))
-    .replaceAll('{{game}}', JSON.stringify(game, null, 2))
+function saveGame(game) {
+  const { date } = localParts()
+  const dir = join(GAMES_DIR, date)
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, `${game.gameId ?? Date.now()}.json`)
+  writeFileSync(file, JSON.stringify(game, null, 2), { mode: 0o600 })
+  lastSavedGameId = String(game.gameId ?? '')
+  persistState()
+  sessionId = null
+  seenTranscript = 0
+  gameId = null
+  log(`已保存对局复盘：${file}`)
+}
+
+/** 今天之前（含昨天）尚未复盘的房间文件 */
+function pendingGameFiles(today) {
+  if (!existsSync(GAMES_DIR)) return []
+  const dirs = readdirSync(GAMES_DIR, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(d.name) && d.name < today)
+    .map((d) => d.name)
+  const files = []
+  for (const day of dirs) {
+    for (const name of readdirSync(join(GAMES_DIR, day)).filter((f) => f.endsWith('.json'))) {
+      files.push(join(GAMES_DIR, day, name))
+    }
+  }
+  return files.sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs)
+}
+
+async function maybeDailyRecap() {
+  const { date, hour, minute } = localParts()
+  const passed = hour > DAILY_HOUR || (hour === DAILY_HOUR && minute >= DAILY_MINUTE)
+  if (!passed || lastDailyRecapDate === date) return
+  if (Date.now() - lastDailyAttemptAt < 60_000) return
+  lastDailyAttemptAt = Date.now()
+
+  const files = pendingGameFiles(date)
+  if (files.length === 0) {
+    lastDailyRecapDate = date
+    persistState()
+    return
+  }
+  const games = files.map((f) => readJson(f, null)).filter(Boolean)
+  const prompt = DAILY_RECAP_PROMPT
+    .replaceAll('{{date}}', date)
+    .replaceAll('{{count}}', String(games.length))
+    .replaceAll('{{games}}', JSON.stringify(games, null, 2))
     .replaceAll('{{memory}}', memory.trim() || '（暂无）')
   try {
-    const res = await runModel(prompt, sessionId)
-    if (!sessionId && res.sessionId) sessionId = res.sessionId
+    const res = await runModel(prompt, null)
     const parsed = parseAction(res.text)
-    const lessons = Array.isArray(parsed?.lessons) ? parsed.lessons.filter((x) => typeof x === 'string') : []
-    if (lessons.length > 0) {
-      const block = `\n## 第 ${game.gameId?.slice(0, 8) ?? '?'} 局（${game.result ?? ''}）\n` +
-        lessons.slice(0, 3).map((x) => `- ${x}`).join('\n') + '\n'
-      writeMemory(memory + block)
-      log(`recap 完成，新增 ${lessons.length} 条经验`)
-    } else {
-      log('recap 没有产出有效经验')
+    const next = typeof parsed?.memory === 'string' ? parsed.memory.trim() : ''
+    if (!next) {
+      log('日报复盘没有产出 memory，稍后重试')
+      return
     }
+    writeMemory(next)
+    for (const file of files) {
+      const dest = join(GAMES_DIR, 'archive', relative(GAMES_DIR, file))
+      mkdirSync(dirname(dest), { recursive: true })
+      renameSync(file, dest)
+    }
+    lastDailyRecapDate = date
+    persistState()
+    log(`日报复盘完成：${games.length} 局，memory ${memory.length} 字`)
   } catch (err) {
-    log(`recap 失败：${err.message}`)
-  } finally {
-    lastRecapGameId = String(game.gameId ?? '')
-    writeFileSync(STATE_FILE, JSON.stringify({ lastRecapGameId }))
-    sessionId = null
-    gameId = null
+    log(`日报复盘失败：${err.message}`)
   }
 }
 
@@ -254,12 +326,11 @@ async function main() {
       since = Number(s.seq || 0)
 
       if (!s.inGame) {
-        if (s.lastGame && String(s.lastGame.gameId) !== lastRecapGameId) {
-          log(`开始复盘：${s.lastGame.gameId}`)
-          await recap(s.lastGame)
-        } else {
-          await sleep(3000)
+        if (s.lastGame && String(s.lastGame.gameId) !== lastSavedGameId) {
+          saveGame(s.lastGame)
         }
+        await maybeDailyRecap()
+        await sleep(3000)
         continue
       }
 

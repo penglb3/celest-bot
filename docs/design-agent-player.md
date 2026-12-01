@@ -155,7 +155,13 @@ interface Player {
 
 `/home/celest-player/player` 权限 750，属主 `celest-player`。**不要**把 `celest-bot` 仓库、`data/words.json`、`env-secrets.sh` 拷贝或挂载进去。
 
-### 4.2 supervisor 循环
+### 4.2 复盘与记忆（每日批量）
+
+- 每局结束：supervisor 只把脱敏复盘写到 `player/games/<日期>/<gameId>.json`；
+- 北京时间每天 **00:30**：把当天之前所有未复盘对局 + 当前 `memory.md` 一次性交给模型，输出合并后的长期笔记（最多 15 条、禁止具体座位/词/原话），成功后归档对局文件；
+- 记忆只在每局第一次 prompt 注入，避免每轮重复。
+
+### 4.3 supervisor 循环
 
 ```text
 loop:
