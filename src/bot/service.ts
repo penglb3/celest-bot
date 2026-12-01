@@ -285,6 +285,9 @@ export class UndercoverService implements AgentHost {
       room.setTheme(openid, buttonData.slice(6), rootEventId)
     } else if (buttonData.startsWith('cfg:')) {
       room.toggleConfig(openid, buttonData.slice(4), rootEventId)
+    } else if (buttonData === 'pass' || buttonData.startsWith('pass:')) {
+      // 「确认过」按钮：老消息里可能是 pass，新消息是 pass:<round>
+      room.confirmPass(openid, buttonData.includes(':') ? buttonData.slice(5) : String(room.round), rootEventId)
     } else if (buttonData.startsWith('vote:')) {
       const seat = Number(buttonData.slice(5))
       if (Number.isFinite(seat)) room.castVote(openid, seat, rootEventId)
