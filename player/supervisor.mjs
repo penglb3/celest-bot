@@ -170,7 +170,9 @@ function buildPrompt(s) {
     .map((a) => `${a.seat}号[${fmtId(a.id)}]${a.self ? '（你）' : ''}`)
     .join('、')
   const deaths = (s.deaths || [])
-    .map((d) => `第${d.round}轮 ${d.seat}号出局（${d.votes}票）`)
+    .map((d) => (d.votes === undefined
+      ? `第${d.round}轮 ${d.seat}号出局`
+      : `第${d.round}轮 ${d.seat}号出局（${d.votes}票）`))
     .join('；') || '暂无'
   const voteMode = s.voteMode === 'public' ? '公开票型' : s.voteMode === 'hidden' ? '隐藏票型' : '未知票型'
   const voteHint = s.voteMode === 'public'
