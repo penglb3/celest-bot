@@ -634,3 +634,29 @@ test('AI 复盘数据：含所有人的词/身份、投票与出局记录，且�
   assert.equal(deaths.length, 1)
   assert.equal(deaths[0]?.seat, 2)
 })
+
+
+test('隐藏票型：结算不展示弃票，也不向 AI 透露票数', () => {
+  const ctx = new FakeCtx()
+  const room = new GameRoom('gh', ctx, () => 0, (seats) => seats)
+  room.open({ openid: 'u1', nickname: '房主' }, 'm1')
+  room.toggleConfig('u1', 'vote', 'ev') // 隐藏
+  room.addAgent('大肥鱼')
+  for (let i = 2; i <= 4; i += 1) room.join(`u${i}`, `玩家${i}`, `m${i}`)
+  room.startByHost('u1', 'm-start')
+  passAll(room)
+  room.castVote('u1', 3)
+  room.castVote('u2', 3)
+  room.castVote('u3', 0)
+  room.castVote('u4', 0)
+  room.castVote(room.agentPlayer?.openid ?? '', 0)
+  const settle = ctx.markdowns().find((m) => m.content.includes('出局。'))
+  assert.ok(settle)
+  assert.equal(settle.content.includes('弃票'), false, '隐藏票型不应出现弃票名单')
+
+  const snap = room.agentSnapshot() as Record<string, unknown>
+  const deaths = snap.deaths as Array<Record<string, unknown>>
+  assert.equal(deaths.length, 1)
+  assert.equal(deaths[0]?.votes, undefined, '隐藏票型下 AI 也不应拿到票数')
+  assert.equal(deaths[0]?.voters, undefined)
+})

@@ -649,7 +649,7 @@ export class GameRoom {
     }
     const explicitAbstain = [...this.votes.entries()].filter(([, target]) => target === 0).map(([voter]) => voter)
     const abstainSeats = [...new Set([...abstainers.map((p) => p.seat), ...explicitAbstain])].sort((a, b) => a - b)
-    if (abstainSeats.length > 0) {
+    if (abstainSeats.length > 0 && this.settings.voteMode === 'public') {
       head.push(`弃票：${abstainSeats.map((seat) => `${seat}号`).join('、')}。`)
     }
     const justIdle = abstainers.filter((p) => p.idle)
@@ -661,13 +661,15 @@ export class GameRoom {
       head.length > 0 ? `${head.join('\n\n')}\n\n----------\n\n${tail}` : tail
 
     if (this.votes.size === 0) {
-      this.ctx.send({ type: 'markdown', content: compose('这轮没有人投票，进入下一轮。') })
+      const tail = this.settings.voteMode === 'public' ? '这轮没有人投票，进入下一轮。' : '本轮无人出局，进入下一轮。'
+      this.ctx.send({ type: 'markdown', content: compose(tail) })
       this.nextRound()
       return
     }
     const counts = this.tally()
     if (counts.size === 0) {
-      this.ctx.send({ type: 'markdown', content: compose('本轮全部弃票，无人出局，进入下一轮。') })
+      const tail = this.settings.voteMode === 'public' ? '本轮全部弃票，无人出局，进入下一轮。' : '本轮无人出局，进入下一轮。'
+      this.ctx.send({ type: 'markdown', content: compose(tail) })
       this.isOvertime = false
       this.tieSeats = []
       this.nextRound()
@@ -962,12 +964,14 @@ export class GameRoom {
         id: x.openid,
         self: x.seat === p.seat,
       })),
-      deaths: this.deaths.map((d) => ({
-        round: d.round,
-        seat: d.seat,
-        votes: d.votes,
-        voters: d.voters.map((seat) => this.bySeat(seat)?.openid).filter(Boolean),
-      })),
+      deaths: this.deaths.map((d) => (this.settings.voteMode === 'public'
+        ? {
+            round: d.round,
+            seat: d.seat,
+            votes: d.votes,
+            voters: d.voters.map((seat) => this.bySeat(seat)?.openid).filter(Boolean),
+          }
+        : { round: d.round, seat: d.seat })),
       votesAgainstYou,
       yourVote: this.votes.get(p.seat) ?? null,
       yourTurn: myTurn,
@@ -1000,12 +1004,14 @@ export class GameRoom {
         spy: p.isSpy,
         alive: p.alive,
       })),
-      deaths: this.deaths.map((d) => ({
-        round: d.round,
-        seat: d.seat,
-        votes: d.votes,
-        voters: d.voters.map((seat) => this.bySeat(seat)?.openid).filter(Boolean),
-      })),
+      deaths: this.deaths.map((d) => (this.settings.voteMode === 'public'
+        ? {
+            round: d.round,
+            seat: d.seat,
+            votes: d.votes,
+            voters: d.voters.map((seat) => this.bySeat(seat)?.openid).filter(Boolean),
+          }
+        : { round: d.round, seat: d.seat })),
       votes: this.voteHistory.map((v) => ({
         round: v.round,
         voter: this.bySeat(v.voterSeat)?.openid,
